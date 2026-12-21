@@ -1,0 +1,25 @@
+name: Wrong status or link
+description: A circular shows the wrong status, or a link between circulars is wrong or missing
+labels: [extraction]
+body:
+  - type: input
+    id: circular
+    attributes:
+      label: Circular
+      description: Reference number, or title and date
+    validations:
+      required: true
+  - type: textarea
+    id: shown
+    attributes:
+      label: What the site shows
+      description: Status or link, with the quoted sentence
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: What the source says
+      description: The sentence and a link to the official page
+    validations:
+      required: true

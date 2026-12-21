@@ -1,0 +1,210 @@
+// Checks the finished database for statements it has no right to make. It reads the stored rows with rules of its
+// own, not the ones that built them, so a wrong rule there does not agree with itself here.
+import type { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
+import { extractLinks, findRefs } from './extract.ts'
+import { findDates } from './dates.ts'
+import { stripAnchors } from './html.ts'
+import { canonical } from './number.ts'
+import { saysNothing } from './queries.ts'
+import { openDb } from './store.ts'
+
+interface Entry {
+  id: number; key: string; title: string; date: string | null; refs: string; kind: string | null; tracked: number
+  text: string | null
+}
+interface Proof {
+  to_id: number; type: string; sentence: string; row: string | null; manner: string | null; source_id: number
+}
+
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october',
+  'november', 'december']
+const MIN_NUMBER = 8 // shorter than this, a reference could be anything
+const TITLE_SHOWN = 60 // a row may cut a long title short
+const KEPT = 0.9 // of the last good run's counts
+const NUMBER_AT_START = 20 // how far into a title its own number may begin, as after "SEBI Circular "
+const WEB_ADDRESS = /https?:|www\./i
+const SENTENCE = /\b(?:shall|hereby|notwithstanding such|stands? (?:repealed|withdrawn|rescinded))\b/i
+const SHORT_NAME = /\b(?:the|said|these|this|instant) (?:[\w-]+ )?(?:circular|directions?|guidelines|regulations?)\b/i
+const NEGATIVE = /\bnothing\b|\bno (?:repeal|change)/i
+
+const squash = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+/** An A.P. (DIR Series) number restarts every year, so it takes the date with it. */
+const numbers = (e: Entry): string[] => (JSON.parse(e.refs) as string[])
+  .map((r) => canonical(r.split('|')[0]) + (/^a\.?p/i.test(r) ? r.split('|')[1] ?? e.date : ''))
+  .filter((n) => n.length >= MIN_NUMBER)
+
+/** The ways a date is written, each standing alone: not a part of "10.01.07/2006-07". */
+function written(iso: string): RegExp {
+  const [y, m, d] = iso.split('-').map(Number)
+  const month = `${MONTHS[m - 1].slice(0, 3)}[a-z]*\\.?`
+  const day = `0?${d}(?:st|nd|rd|th)?`
+  return new RegExp(`(?<![\\d./-])(?:${day}[ ,-]+(?:day )?(?:of )?${month}[ ,-]*(?:${y}|${String(y).slice(2)}(?!\\d))`
+    + `|${month} *${day}[ ,]*${y}|0?${d}([./-])0?${m}\\1(?:${y})(?![/-]\\d))`, 'i')
+}
+
+function twins(entries: Entry[]): string[] {
+  const out: string[] = []
+  const byNumber = new Map<string, Entry>()
+  for (const e of entries) {
+    for (const n of numbers(e)) {
+      const first = byNumber.get(n)
+      if (first && first.id !== e.id) out.push(`two entries for one number: ${first.key} and ${e.key}`)
+      else byNumber.set(n, e)
+    }
+  }
+  const masters = entries.filter((e) => e.tracked && e.kind === 'master circular')
+  for (const e of entries.filter((e) => !e.tracked)) {
+    // "SEBI Circular <number>": the number at the head of a title is the entry's own
+    const [own] = findRefs(e.title)
+    const held = own && e.title.indexOf(own) < NUMBER_AT_START ? byNumber.get(canonical(own)) : undefined
+    // (a row holding two numbers titles both entries, and each finds its own there)
+    const both = findRefs(e.title).some((r) => numbers(e).includes(canonical(r)))
+    if (held && held.id !== e.id && !both) out.push(`a list row and its number stored apart: ${e.key} and ${held.key}`)
+    const same = masters.find((m) => m.date === e.date && /master circular/i.test(e.title)
+      && squash(e.title).includes(squash(m.title.replace(/^master circular (?:for|on) |\([^)]*\)/gi, ''))))
+    if (same) out.push(`a tracked master circular stored again by name: ${e.key} and ${same.key}`)
+  }
+  return out
+}
+
+/** The digits of an entry's number, without years: two entries of one date sharing them are one circular. */
+function digits(e: Entry): string | null {
+  const own = e.key.startsWith('ref:') ? e.key.slice(4)
+    : e.title.split(/\b(?:dated|jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\b/i)[0]
+  const runs = (own.match(/\d+/g) ?? []).filter((r) => !/^(?:19|20)\d\d$/.test(r)).map(Number)
+  if (runs.length > 1 && runs.at(-1) === Number(e.date?.slice(2, 4))) runs.pop()
+  return runs.some((r) => r >= 100) && e.date ? `${e.date} ${runs.join('.')}` : null
+}
+
+function sameDigits(entries: Entry[]): string[] {
+  const seen = new Map<string, Entry>()
+  return entries.filter((e) => !e.tracked).flatMap((e) => {
+    const id = digits(e)
+    const first = id ? seen.get(id) : undefined
+    if (id && !first) seen.set(id, e)
+    return first ? [`one date and number, two entries: ${first.key} and ${e.key}`] : []
+  })
+}
+
+const flat = (s: string): string => stripAnchors(s).replace(/\s+/g, '')
+const PART = /\bto the extent\b|\bin part\b/i
+const WHOLE_ROW = /\sComplete\b/
+const YEAR_SERIAL = /(?:19|20)\d\d\/\d+$/
+
+/** Does this list row, or this sentence, speak of that entry? A row with numbers must have one of the entry's. */
+function names(entry: Entry, p: Proof, source: string): boolean {
+  const words = p.row ?? p.sentence
+  const own = numbers(entry)
+  const there = findRefs(words).map((r) => canonical(r))
+  const dated = !!entry.date && written(entry.date).test(words)
+  if (squash(words).includes(squash(entry.title).slice(0, TITLE_SHOWN))) return true
+  // (spaces go first: PDF text breaks numbers where the reader of one number may stop short)
+  const packed = canonical(words.replace(/\s/g, ''))
+  // a number that goes on where ours stops is another number, or ours was cut
+  if (own.some((n) => packed.split(n).slice(1).some((after) => !/^\d/.test(after)))) return true
+  if (p.row && there.length && own.length) return there.some((w) => own.some((n) => n.startsWith(w)))
+  // a link in the source, whose words the row quotes
+  const id = /^(?:rbi|sebi):(\d+)$/.exec(entry.key)?.[1]
+  const linked = id && [...source.matchAll(/\uE000([^\uE001]*)\uE001([^\uE002]*)\uE002/g)]
+    .some((m) => new RegExp(`(?:id=|_)${id}(?!\\d)`, 'i').test(m[1]) && flat(words).includes(flat(m[2])))
+  return dated || !!linked || (!p.row && (there.some((w) => own.includes(w)) || SHORT_NAME.test(words)))
+}
+
+/** Each link against the text it claims to quote and the entry it points at. */
+function links(db: DatabaseSync, byId: Map<number, Entry>): string[] {
+  const out: string[] = []
+  const all = db.prepare('SELECT to_id, type, sentence, row, manner, source_id FROM links').all() as unknown as Proof[]
+  const texts = new Map<number, string>()
+  for (const p of all) {
+    const [to, from] = [byId.get(p.to_id), byId.get(p.source_id)]
+    if (!to || !from) {
+      out.push(`a link to or from an entry that is not there: ${p.sentence.slice(0, 80)}`)
+      continue
+    }
+    if (!texts.has(from.id)) texts.set(from.id, flat(from.text ?? ''))
+    const where = `${to.key}, said by ${from.key}`
+    if (!texts.get(from.id)!.includes(flat(p.sentence))) out.push(`sentence not in its source: ${where}`)
+    if (p.row && !texts.get(from.id)!.includes(flat(p.row))) out.push(`row not in its source: ${where}`)
+    if (p.row && p.type === 'refers to') out.push(`a list row that changes nothing: ${where}`)
+    const repeal = p.type === 'repeals' || p.type === 'supersedes'
+    if ((repeal || p.row) && !names(to, p, from.text ?? '')) out.push(`link without words naming it: ${where}`)
+    const inPart = PART.test(p.sentence) || /\bPartial/.test(p.row ?? '')
+    if (repeal && inPart && !WHOLE_ROW.test(p.row ?? '')) out.push(`repealed whole on words that say part: ${where}`)
+  }
+  return out
+}
+
+/** A date must be the one its own rows give, and one that somebody wrote; one entry has one serial number. */
+function facts(db: DatabaseSync, entries: Entry[], byId: Map<number, Entry>): string[] {
+  const out: string[] = []
+  const rows = db.prepare('SELECT sentence, row, source_id FROM links WHERE to_id = ? OR (from_id = ? AND source_id != ?)')
+  for (const e of entries) {
+    const serials = (JSON.parse(e.refs) as string[]).flatMap((r) => YEAR_SERIAL.exec(canonical(r))?.[0] ?? [])
+    if (!e.tracked && new Set(serials).size > 1) out.push(`two numbers in one entry: ${e.key}: ${serials.join(', ')}`)
+    if (e.tracked || !e.date) continue
+    const around = rows.all(e.id, e.id, e.id) as { sentence: string; row: string | null; source_id: number }[]
+    const own = [e.title, ...around.flatMap((l) => l.row ?? [])]
+    const dated = own.filter((t) => findDates(t).length)
+    const texts = dated.length ? dated
+      : [...own, ...around.flatMap((l) => [l.sentence, stripAnchors(byId.get(l.source_id)?.text ?? '')])]
+    if (!texts.some((t) => written(e.date!).test(t))) out.push(`date is not the one written for it: ${e.key} ${e.date}`)
+  }
+  return out
+}
+
+const MEASURES: [string, string][] = [
+  ['circulars read', 'SELECT COUNT(*) n FROM circulars WHERE tracked = 1'],
+  ['circulars with text', "SELECT COUNT(*) n FROM circulars WHERE tracked = 1 AND trim(text) != ''"],
+  ['entries', 'SELECT COUNT(*) n FROM circulars'],
+  ['links', 'SELECT COUNT(*) n FROM links'],
+  ['repeals', "SELECT COUNT(*) n FROM links WHERE type IN ('repeals', 'supersedes')"],
+]
+const count = (db: DatabaseSync, sql: string): number => (db.prepare(sql).get() as { n: number }).n
+
+/** Nothing at all, or much less than the last run that passed. */
+function shrunk(db: DatabaseSync): string[] {
+  if (!count(db, MEASURES[0][1])) return ['the database holds no circulars']
+  if (!count(db, "SELECT COUNT(*) n FROM sqlite_master WHERE name = 'last_good'")) return []
+  return MEASURES.flatMap(([name, sql]) => {
+    const before = (db.prepare('SELECT n FROM last_good WHERE name = ?').get(name) as { n: number } | undefined)?.n
+    const now = count(db, sql)
+    return before && now < before * KEPT ? [`far fewer ${name} than the last good run: ${now}, was ${before}`] : []
+  })
+}
+
+/** Keeps the counts of a run that passed, for the next audit to compare with. */
+export function remember(db: DatabaseSync): void {
+  db.exec('CREATE TABLE IF NOT EXISTS last_good (name TEXT PRIMARY KEY, n INTEGER NOT NULL)')
+  const put = db.prepare('INSERT OR REPLACE INTO last_good VALUES (?, ?)')
+  for (const [name, sql] of MEASURES) put.run(name, count(db, sql))
+}
+
+/** Every broken promise, one line each. An empty list is a pass. */
+export function audit(db: DatabaseSync): string[] {
+  const entries = db.prepare('SELECT * FROM circulars').all() as unknown as Entry[]
+  const byId = new Map(entries.map((e) => [e.id, e]))
+  const out = [...shrunk(db), ...twins(entries), ...sameDigits(entries)]
+  for (const e of entries.filter((e) => e.tracked && e.text)) {
+    const lost: string[] = []
+    const doc = { key: e.key, title: e.title, date: e.date!, kind: e.kind, text: e.text! }
+    extractLinks(doc, [], lost)
+    for (const s of lost) out.push(`a list was lost: ${e.key}: ${s.replace(/\s+/g, ' ').slice(0, 160)}`)
+  }
+  for (const e of entries) {
+    if (WEB_ADDRESS.test(e.title)) out.push(`title is a web address: ${e.key}`)
+    if (!e.tracked && SENTENCE.test(e.title)) out.push(`title is a sentence: ${e.key}: ${e.title.slice(0, 80)}`)
+    if (!e.text?.trim() && NEGATIVE.test(saysNothing(!!e.tracked, false))) {
+      out.push(`says something is absent from a text nobody read: ${e.key}`)
+    }
+  }
+  return [...out, ...links(db, byId), ...facts(db, entries, byId)]
+}
+
+export function report(problems: string[]): void {
+  for (const p of problems) console.error(`AUDIT ${p}`)
+  console.log(problems.length ? `audit failed: ${problems.length} problems` : 'audit passed')
+  if (problems.length) process.exitCode = 1
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) report(audit(openDb(undefined, true)))

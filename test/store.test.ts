@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { feed } from '../src/feed.ts'
+import { getTrail, listCirculars, lookupCircular, recentChanges } from '../src/queries.ts'
+import { openDb, rebuildLinks, saveCircular } from '../src/store.ts'
+import type { SourceCircular } from '../src/sources.ts'
+
+const page = (id: number) => `https://www.rbi.org.in/scripts/NotificationUser.aspx?Id=${id}&Mode=0`
+const a = (id: number, label: string) => `\uE000${page(id)}\uE001${label}\uE002`
+const circular = (id: number, title: string, date: string, text: string, refs: string[] = []): SourceCircular =>
+  ({ regulator: 'RBI', url: page(id), title, date, refs, kind: 'notification', text })
+
+function fixture() {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Reserve Bank of India (Credit) Directions, 2025', '2025-11-28',
+    'These Directions come into force on April 1, 2026.', ['DOR.CRE.1_2025']))
+  saveCircular(db, circular(2, 'Reserve Bank of India (Credit) Amendment Directions, 2026', '2026-06-01',
+    `These Amendment Directions modify ${a(1, 'the Credit Directions, 2025')} as under:\nThey come into effect immediately.`))
+  saveCircular(db, circular(3, 'Reserve Bank of India (Credit) Repeal Directions, 2026', '2026-12-10',
+    `The Reserve Bank hereby repeals ${a(1, 'the Credit Directions, 2025')}, with effect from April 1, 2027.`,
+    ['RBI/2026-27/9']))
+  saveCircular(db, circular(4, 'Penal rates', '2026-12-11', 'Please refer to the Master Circular for Banks dated May 5, 2020 '
+    + 'on the subject of loans and advances.\nThe instructions in A.P. (DIR Series) Circular No. 26 dated October 10, 2026 '
+    + 'on the subject remain unchanged.'))
+  saveCircular(db, circular(5, 'A scanned notice', '2026-12-12', ''))
+  rebuildLinks(db)
+  return db
+}
+
+const label = (db: ReturnType<typeof fixture>, key: string) => lookupCircular(db, key).match?.status?.label
+
+test('status says what the tracked circulars say, and never "in force"', () => {
+  const db = fixture()
+  assert.equal(label(db, 'rbi:1'), 'repealed from 1 Apr 2027; amended 1 time')
+  assert.equal(label(db, 'rbi:4'), 'no repeal found')
+  assert.equal(label(db, 'rbi:3'), 'no repeal found')
+  assert.equal(listCirculars(db, { status: 'repealed' }).items.length, 1)
+  assert.equal(listCirculars(db, { status: 'amended' }).items[0].key, 'rbi:1')
+})
+
+test('a repeal that names no date is "date not stated", never the date of the circular that states it', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Old directions', '2020-01-01', 'Text.'))
+  saveCircular(db, circular(2, 'Withdrawal', '2026-12-10', `${a(1, 'The old directions')} stand withdrawn.`))
+  saveCircular(db, circular(3, 'Doubtful', '2026-12-11', `${a(1, 'The old directions')} shall not stand repealed.`))
+  rebuildLinks(db)
+  assert.equal(label(db, 'rbi:1'), 'repealed, date not stated')
+  db.exec(`DELETE FROM links WHERE type = 'repeals'`)
+  assert.equal(label(db, 'rbi:1'), 'possibly affected, read the sentence')
+})
+
+test('trail lists both directions with the quoted sentence', () => {
+  const db = fixture()
+  const trail = getTrail(db, lookupCircular(db, 'rbi:1').match!.id)!
+  assert.deepEqual(trail.changedBy.map((l) => [l.type, l.from.key]).sort(), [['amends', 'rbi:2'], ['repeals', 'rbi:3']])
+  assert.match(trail.changedBy.find((l) => l.type === 'repeals')!.sentence, /with effect from April 1, 2027/)
+})
+
+test('a circular known only by name is listed on request and found by what mentions it', () => {
+  const db = fixture()
+  const named = listCirculars(db, { named: true }).items.filter((c) => !c.tracked)
+  assert.ok(named.some((c) => /Master Circular for Banks dated May 5, 2020/.test(c.title)))
+  assert.ok(!listCirculars(db, {}).items.some((c) => !c.tracked))
+  const trail = getTrail(db, named.find((c) => /Master Circular for Banks/.test(c.title))!.id)!
+  assert.equal(trail.referredToBy.length, 1)
+  assert.equal(trail.circular.hasText, false)
+})
+
+test('A.P. circular numbers match only with their date', () => {
+  const db = fixture()
+  saveCircular(db, circular(9, 'Old circular', '2013-08-07', 'Text.', ['A.P. (DIR Series) Circular No. 26']))
+  rebuildLinks(db)
+  const named = listCirculars(db, { named: true }).items.find((c) => /Circular No. 26 dated October 10, 2026/.test(c.title))
+  assert.ok(named && !named.tracked, 'the 2026 mention must not land on the 2013 circular')
+})
+
+test('search finds titles, reference numbers (also with "_") and body text, and pages', () => {
+  const db = fixture()
+  assert.equal(listCirculars(db, { q: 'RBI/2026-27/9' }).items[0].key, 'rbi:3')
+  assert.equal(listCirculars(db, { q: 'CRE.1_2025' }).items[0].key, 'rbi:1')
+  assert.equal(listCirculars(db, { q: 'CRE.1X2025' }).total, 0, '"_" is a character, not a wildcard')
+  assert.equal(listCirculars(db, { q: 'come into force on April' }).items[0].key, 'rbi:1')
+  assert.equal(listCirculars(db, { q: 'zzz' }).total, 0)
+  assert.equal(listCirculars(db, { regulator: 'SEBI' }).total, 0)
+  const first = listCirculars(db, { limit: 2 })
+  assert.deepEqual([first.total, first.items.length], [5, 2])
+  assert.notEqual(listCirculars(db, { limit: 2, offset: 2 }).items[0].key, first.items[0].key)
+})
+
+test('lookup: exact answers match, loose ones give candidates, blank gives nothing', () => {
+  const db = fixture()
+  assert.equal(lookupCircular(db, 'RBI/2026-27/9').match?.key, 'rbi:3')
+  assert.equal(lookupCircular(db, '3').match?.key, 'rbi:3')
+  assert.equal(lookupCircular(db, 'Bank of India Directions').match, null)
+  assert.ok(lookupCircular(db, 'Bank of India Directions').candidates.length > 0)
+  assert.deepEqual(lookupCircular(db, '  '), { match: null, candidates: [] })
+})
+
+test('feed ids stay the same when links are rebuilt, and the feed keeps every recent change', () => {
+  const db = fixture()
+  const ids = (xml: string) => [...xml.matchAll(/<guid[^>]*>([^<]*)</g)].map((m) => m[1]).sort()
+  const before = ids(feed(db, 'http://localhost:8104'))
+  saveCircular(db, circular(6, 'Another', '2026-12-13', `${a(4, 'Penal rates')} stands superseded.`))
+  rebuildLinks(db)
+  const after = ids(feed(db, 'http://localhost:8104'))
+  assert.equal(before.length, 2)
+  assert.deepEqual(after.filter((id) => before.includes(id)), before)
+  assert.match(feed(db, 'http://localhost:8104'), /with effect from April 1, 2027/)
+  assert.equal(recentChanges(db, '2026-12-20').length, 3)
+})
+
+test('a link to a page that is not a regulator page is never shown as the "official" source', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Odd', '2026-01-01', `\uE000javascript:alert(1)\uE001The old directions\uE002 stand withdrawn.`))
+  rebuildLinks(db)
+  assert.ok(listCirculars(db, { named: true }).items.every((c) => c.url === null || c.url.startsWith('https://www.rbi.org.in/')))
+})
+
+test('saving the same text again is "same", a changed text is "changed"', () => {
+  const db = openDb(':memory:')
+  const c = circular(1, 'T', '2026-01-01', 'One.')
+  assert.equal(saveCircular(db, c), 'new')
+  assert.equal(saveCircular(db, c), 'same')
+  assert.equal(saveCircular(db, { ...c, text: 'Two.' }), 'changed')
+})
+
+test('a circular known only by number takes the date written next to it, and none when none is written', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Withdrawal', '2026-12-10', 'The circular SEBI/HO/MRD2/PoD-2/CIR/P/2023/171 dated '
+    + 'October 16, 2023 stands rescinded. The circular SEBI/HO/MRD/DP/OW/2016/25739 stands rescinded.'))
+  rebuildLinks(db)
+  const stubs = listCirculars(db, { named: true }).items.filter((c) => !c.tracked)
+  assert.equal(stubs.length, 2)
+  assert.equal(stubs.find((c) => c.title.includes('2023/171'))?.date, '2023-10-16')
+  assert.equal(stubs.find((c) => c.title.includes('2016/25739'))?.date, null)
+})
+
+test('one number written two ways is one circular; two departments\' numbers stay apart', () => {
+  const db = openDb(':memory:')
+  const says = [
+    'SEBI/HO/ISD/ISD/CIR/P/2020/135', 'SEBI/HO/ISD/CIR/P/P/2020/135', 'SEBI/HO/DDHS/DDHS-PoD-3/P/CIR/2025/007',
+    'SEBI/HO/DDHS/DDHS-PoD-1/P/CIR/2025/7',
+  ]
+  says.forEach((ref, i) => saveCircular(db, circular(i + 1, `Notice ${i}`, '2026-01-01',
+    `Members are asked to see the circular ${ref} on the subject of margins.`)))
+  rebuildLinks(db)
+  const stored = db.prepare('SELECT COUNT(*) n FROM circulars WHERE tracked = 0').get() as { n: number }
+  assert.equal(stored.n, 3)
+})
+
+test('a master circular named by date is the numbered one of that date about the same subject', () => {
+  const db = openDb(':memory:')
+  const says = ['SEBI Master Circular SEBI/HO/MIRSD/PoD1/P/CIR/2024/49 dated May 21, 2024 for RAs was a compilation.',
+    'SEBI Master Circular No. SEBI/HO/MIRSD/PoD1/P/CIR/2024/50 dated May 21, 2024 for IAs was a compilation.',
+    'This circular supersedes the Master Circular for IAs dated May 21, 2024.']
+  says.forEach((text, i) => saveCircular(db, circular(i + 1, `Notice ${i}`, '2026-01-01', text)))
+  rebuildLinks(db)
+  assert.deepEqual(db.prepare("SELECT key FROM circulars WHERE tracked = 0 ORDER BY key").all().map((r) => r.key),
+    ['ref:mirsdpod1/2024/49', 'ref:mirsdpod1/2024/50'])
+  const to = db.prepare("SELECT c.key FROM links l JOIN circulars c ON c.id = l.to_id WHERE l.type = 'supersedes'").all()
+  assert.deepEqual(to.map((r) => r.key), ['ref:mirsdpod1/2024/50'])
+})
+
+const keys = (db: ReturnType<typeof openDb>, sql: string) => db.prepare(sql).all().map((r) => r.key)
+
+test('the same year and serial in two departments are two circulars', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Notice', '2026-01-01',
+    'This circular modifies SEBI/HO/ISD/CIR/P/2023/12 and SEBI/HO/MRD/CIR/P/2023/12.'))
+  rebuildLinks(db)
+  assert.equal(keys(db, 'SELECT key FROM circulars WHERE tracked = 0').length, 2)
+})
+
+test('two circulars read here stay two, even with one title and date', () => {
+  const db = openDb(':memory:')
+  const page = (id: number, ref: string) => ({ ...circular(id, 'Exposure Norms Amendment Directions', '2026-01-01', 'Text.'), refs: [ref] })
+  saveCircular(db, page(1, 'DOR.No.1/01.01.001/2025-26'))
+  saveCircular(db, page(2, 'DOR.No.2/01.01.001/2025-26'))
+  saveCircular(db, circular(3, 'Repeal', '2026-02-01', 'The circular DOR.No.2/01.01.001/2025-26 stands repealed.'))
+  rebuildLinks(db)
+  assert.deepEqual(keys(db, "SELECT c.key FROM links l JOIN circulars c ON c.id = l.to_id WHERE l.type = 'repeals'"), ['rbi:2'])
+})
+
+test('a search finds a number however it is punctuated', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, { ...circular(1, 'Demat', '2010-07-29', 'Text.'), refs: ['CIR/MRD/DP/22/2010'] })
+  assert.equal(listCirculars(db, { q: 'MRD/DP/22/2010' }).total, 1)
+})

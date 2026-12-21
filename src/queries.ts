@@ -1,0 +1,189 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { IMMEDIATE, SEVERAL_DATES } from './decide.ts'
+import { titleKey, type Effective } from './extract.ts'
+import { canonical } from './number.ts'
+import { stripAnchors } from './html.ts'
+import type { CircularRow, LinkRow, Status } from './store.ts'
+
+const COLUMNS = `id, regulator, key, title, date, url, refs, kind, tracked, text IS NOT NULL AND text != '' AS hasText`
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const OFFICIAL_SITE = /^https:\/\/(?:[\w-]+\.)*(?:rbi\.org\.in|sebi\.gov\.in)\//
+const NAMED_STATUSES = ['repealed', 'possibly affected', 'amended'] // these include circulars known by name
+const MAX_TEXT = 200_000
+const MAX_WORDS = 12
+const DEFAULT_LIMIT = 50
+const MAX_LIMIT = 200
+const MAX_CANDIDATES = 10
+const MIN_PARTIAL_REF = 4
+const FEED_DAYS = 30
+const FEED_MINIMUM = 50
+const DAY_MS = 86_400_000
+const FEATURED_MAX_LINKS = 10 // distinct sentences
+
+export const formatDate = (iso: string): string =>
+  `${Number(iso.slice(8))} ${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`
+const like = (s: string): string => `%${s.replace(/[\\%_]/g, '\\$&')}%`
+
+function toRow(r: Record<string, unknown>): CircularRow {
+  // only the regulators' own pages are "official"
+  const url = typeof r.url === 'string' && OFFICIAL_SITE.test(r.url) ? r.url : null
+  const refs = JSON.parse(r.refs as string)
+  return { ...(r as unknown as CircularRow), url, refs, tracked: !!r.tracked, hasText: !!r.hasText }
+}
+
+/** Status "according to the circulars tracked here": only links found in the texts we hold count. Never "in force". */
+export function statusOf(db: DatabaseSync, id: number): Status {
+  const incoming = db.prepare(`SELECT type, effective, manner, source_id FROM links
+    WHERE to_id = ? AND type != 'refers to'`)
+    .all(id) as { type: string; effective: string; manner: string | null; source_id: number }[]
+  const changes = incoming.filter((l) => l.type === 'amends')
+  const amended = new Set(changes.map((l) => l.source_id)).size
+  const inPart = changes.find((l) => l.manner)?.manner
+  const whole = new Set(changes.filter((l) => !l.manner).map((l) => l.source_id)).size
+  const removals = incoming.filter((l) => l.type === 'repeals' || l.type === 'supersedes')
+    .map((l) => JSON.parse(l.effective) as Effective[])
+  const dates = removals.flatMap((e) => e.map((x) => x.on)).filter((d): d is string => !!d).sort()
+  const notes = removals.flatMap((e) => e.map((x) => x.when))
+  let label = 'no repeal found'
+  let state: Status['state'] = 'no repeal found'
+  if (removals.length) {
+    state = 'repealed'
+    if (dates.length) label = `repealed from ${formatDate(dates[0])}`
+    else if (notes.includes(IMMEDIATE)) label = 'repealed, with immediate effect'
+    else label = notes.includes(SEVERAL_DATES) ? `repealed, ${SEVERAL_DATES}` : 'repealed, date not stated'
+  } else if (incoming.some((l) => l.type === 'unclear')) {
+    state = 'possibly affected'
+    const earlier = incoming.find((l) => l.type === 'unclear' && l.manner)?.manner
+    label = `${earlier ?? 'possibly affected'}, read the sentence`
+  }
+  const also = [state !== 'repealed' && inPart, whole && `amended ${whole} ${whole === 1 ? 'time' : 'times'}`]
+    .filter(Boolean)
+  // "no repeal found; rescinded in part" would argue with itself
+  const parts = state === 'no repeal found' && inPart ? also : [label, ...also]
+  const full = parts.join('; ')
+  return { label: full, state, amended, repealedFrom: dates[0] ?? null }
+}
+
+/** What a page may say when no change is recorded: of a text nobody read, only that it was not read. */
+export const saysNothing = (tracked: boolean, hasText: boolean): string =>
+  tracked && hasText ? 'It repeals, replaces or amends nothing tracked here.' : 'Its text has not been read here.'
+
+export interface ListQuery {
+  q?: string; regulator?: string; status?: string; named?: boolean; limit?: number; offset?: number
+}
+
+export function listCirculars(db: DatabaseSync, query: ListQuery): { total: number; items: CircularRow[] } {
+  const withNamed = query.named || NAMED_STATUSES.includes(query.status ?? '')
+  const where = [withNamed ? '1=1' : 'tracked = 1']
+  const args: string[] = []
+  if (query.regulator) { where.push('regulator = ?'); args.push(query.regulator.toUpperCase()) }
+  // every word, anywhere and in any order; circulars with all of them in the title come first
+  const words = query.q?.trim().split(/\s+/).slice(0, MAX_WORDS) ?? []
+  const text = words.map(() => `(title LIKE ? ESCAPE '\\' OR refs LIKE ? ESCAPE '\\' OR plain(text) LIKE ? ESCAPE '\\')`)
+  args.push(...words.flatMap((word) => Array<string>(3).fill(like(word))))
+  // a number finds its circular however it is punctuated: "MRD/DP/22/2010" and "CIR/MRD/DP/22/2010"
+  const number = query.q?.includes('/') && /\d/.test(query.q) ? canonical(query.q) : ''
+  db.function('numbered', (refs) => Number(!!number && (JSON.parse(String(refs)) as string[])
+    .some((r) => canonical(r.split('|')[0]) === number)))
+  if (words.length) where.push(`((${text.join(' AND ')}) OR numbered(refs))`)
+  const inTitle = words.map(() => `title LIKE ? ESCAPE '\\'`).join(' AND ')
+  const titleFirst = words.length ? `(${inTitle}) DESC, ` : ''
+  args.push(...words.map(like))
+  const found = db.prepare(`SELECT ${COLUMNS} FROM circulars WHERE ${where.join(' AND ')}
+    ORDER BY ${titleFirst}date DESC, id DESC`).all(...args) as Record<string, unknown>[]
+  const rows = found.map((r) => ({ ...toRow(r), status: statusOf(db, r.id as number) }))
+    .filter((r) => !query.status
+      || (query.status === 'amended' ? r.status.amended > 0 : r.status.state === query.status))
+  const offset = Math.max(0, query.offset ?? 0)
+  const limit = Math.min(MAX_LIMIT, Math.max(1, query.limit ?? DEFAULT_LIMIT))
+  return { total: rows.length, items: rows.slice(offset, offset + limit) }
+}
+
+export interface Lookup { match: CircularRow | null; candidates: CircularRow[] }
+
+/**
+ * Find a circular by key (rbi:13783), a reference number, or its full title. Only an exact, unique answer is a
+ * match; anything looser comes back as candidates, because a wrong circular is worse than none.
+ */
+export function lookupCircular(db: DatabaseSync, input: string): Lookup {
+  const text = input.trim()
+  if (!text) return { match: null, candidates: [] }
+  const all = (db.prepare(`SELECT ${COLUMNS} FROM circulars`).all() as Record<string, unknown>[]).map(toRow)
+  const wanted = canonical(text)
+  const refsOf = (c: CircularRow) => c.refs.map((r) => canonical(r.split('|')[0]))
+  const asKey = text.replace(/^(rbi|sebi)-/i, '$1:').toLowerCase()
+  const keys = /^\d+$/.test(text) ? [`rbi:${text}`, `sebi:${text}`] : [asKey]
+  const exact = all.filter((c) => keys.includes(c.key.toLowerCase()) || refsOf(c).includes(wanted)
+    || titleKey(c.title) === titleKey(text))
+  if (exact.length === 1) return { match: { ...exact[0], status: statusOf(db, exact[0].id) }, candidates: [] }
+  const words = titleKey(text)
+  const loose = all.filter((c) => !exact.includes(c)
+    && ((wanted.length >= MIN_PARTIAL_REF && refsOf(c).some((r) => r.includes(wanted)))
+      || (words.length >= MIN_PARTIAL_REF && titleKey(c.title).includes(words))))
+  const newestFirst = (a: CircularRow, b: CircularRow) =>
+    Number(b.tracked) - Number(a.tracked) || (b.date ?? '').localeCompare(a.date ?? '')
+  const candidates = [...exact, ...loose].sort(newestFirst).slice(0, MAX_CANDIDATES)
+  return { match: null, candidates: candidates.map((c) => ({ ...c, status: statusOf(db, c.id) })) }
+}
+
+const byId = (db: DatabaseSync, id: number) =>
+  db.prepare(`SELECT ${COLUMNS} FROM circulars WHERE id = ?`).get(id) as Record<string, unknown> | undefined
+
+function linkRows(db: DatabaseSync, where: string, ...args: number[]): LinkRow[] {
+  const seen = new Map<number, CircularRow>()
+  const circular = (id: number): CircularRow => {
+    if (!seen.has(id)) seen.set(id, toRow(byId(db, id)!))
+    return seen.get(id)!
+  }
+  const rows = db.prepare(`SELECT id, type, sentence, row, effective, manner, from_id, to_id, source_id FROM links l
+    WHERE ${where}`)
+    .all(...args) as Record<string, unknown>[]
+  return rows.map((l) => ({
+    id: l.id as number, type: l.type as string, sentence: l.sentence as string, row: l.row as string | null,
+    manner: l.manner as string | null,
+    effective: JSON.parse(l.effective as string), from: circular(l.from_id as number), to: circular(l.to_id as number),
+    statedIn: circular(l.source_id as number),
+  }))
+}
+
+export function getTrail(db: DatabaseSync, id: number) {
+  const found = byId(db, id)
+  if (!found) return null
+  const row = db.prepare('SELECT text FROM circulars WHERE id = ?').get(id) as { text: string | null }
+  const text = row.text ? stripAnchors(row.text) : null
+  const order = (a: LinkRow, b: LinkRow) =>
+    a.type.localeCompare(b.type) || (b.to.date ?? '').localeCompare(a.to.date ?? '')
+  return {
+    circular: { ...toRow(found), status: statusOf(db, id) },
+    nothingSaid: saysNothing(!!found.tracked, !!found.hasText),
+    text: text && text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) : text,
+    textTruncated: !!text && text.length > MAX_TEXT,
+    changes: linkRows(db, `from_id = ? AND type != 'refers to'`, id).sort(order),
+    changedBy: linkRows(db, `to_id = ? AND type != 'refers to'`, id).sort(order),
+    refersTo: linkRows(db, `from_id = ? AND type = 'refers to'`, id),
+    referredToBy: linkRows(db, `to_id = ? AND type = 'refers to'`, id),
+  }
+}
+
+/** Every change stated in the last 30 days, and the newest 50 at least, newest circular first. */
+export function recentChanges(db: DatabaseSync, today = new Date().toISOString().slice(0, 10)): LinkRow[] {
+  const cutoff = new Date(Date.parse(today) - FEED_DAYS * DAY_MS).toISOString().slice(0, 10)
+  const ordered = db.prepare(`SELECT l.id, s.date FROM links l JOIN circulars s ON s.id = l.source_id
+    WHERE l.type != 'refers to' AND COALESCE(l.manner, '') NOT LIKE 'said to%' ORDER BY s.date DESC, l.id DESC`).all() as { id: number; date: string }[]
+  const wanted = ordered.filter((l, i) => l.date >= cutoff || i < FEED_MINIMUM).map((l) => l.id)
+  const rows = new Map(linkRows(db, `l.id IN (${wanted.join(',') || 'NULL'})`).map((l) => [l.id, l]))
+  return wanted.map((id) => rows.get(id)!)
+}
+
+/** The circular to open first: changed by one and changing another, a few tape entries, a cut and a knot among them. */
+export function featuredKey(db: DatabaseSync): string | null {
+  const count = (column: string) =>
+    `SELECT ${column} AS id, COUNT(DISTINCT sentence) AS n FROM links WHERE type != 'refers to' GROUP BY 1`
+  const has = (types: string) => `EXISTS (SELECT 1 FROM links l WHERE (l.to_id = c.id OR l.from_id = c.id)
+    AND l.type IN (${types}))`
+  const row = db.prepare(`SELECT c.key FROM circulars c JOIN (${count('to_id')}) i ON i.id = c.id
+    JOIN (${count('from_id')}) o ON o.id = c.id
+    WHERE c.tracked = 1 AND i.n + o.n BETWEEN 4 AND ${FEATURED_MAX_LINKS} AND ${has("'repeals','supersedes'")}
+      AND ${has("'amends'")} ORDER BY i.n + o.n DESC, c.key LIMIT 1`).get() as { key: string } | undefined
+  return row?.key ?? null
+}

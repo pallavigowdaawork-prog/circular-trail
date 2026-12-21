@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { audit, remember } from '../src/audit.ts'
+import { openDb, rebuildLinks, saveCircular } from '../src/store.ts'
+
+const page = (id: number) => `https://www.rbi.org.in/scripts/NotificationUser.aspx?Id=${id}&Mode=0`
+
+function database() {
+  const db = openDb(':memory:')
+  saveCircular(db, { regulator: 'RBI', url: page(1), title: 'Repeal Directions', date: '2026-12-10', kind: 'notification',
+    refs: ['DOR.No.1/01.01.001/2026-27'], text: 'The circulars listed below stand repealed.\n1. DOR.No.5/01.01.001/2020-21 '
+      + 'dated June 1, 2020\n2. DOR.No.6/01.01.001/2020-21 dated June 2, 2020\n' })
+  rebuildLinks(db)
+  return db
+}
+
+const add = (db: ReturnType<typeof database>, key: string, title: string, date: string | null, refs: string[] = []) =>
+  db.prepare('INSERT INTO circulars (regulator, key, title, date, refs, tracked) VALUES (\'RBI\',?,?,?,?,0)')
+    .run(key, title, date, JSON.stringify(refs))
+
+test('a database built from a plain list passes its own audit', () => {
+  assert.deepEqual(audit(database()), [])
+})
+
+test('the audit fails on each statement the data has no right to make', () => {
+  const db = database()
+  add(db, 'name:twin', 'DOR.No.5/01.01.001/2020-21 Exposure norms', null)
+  add(db, 'ref:other', 'Another entry', null, ['DOR.No.6/01.01.001/2020-21'])
+  add(db, 'name:url', 'https://www.rbi.org.in/scripts/NotificationUser.aspx?Id=5', null)
+  add(db, 'name:said', 'The circular shall stand repealed', null)
+  add(db, 'name:filed', 'DPSS.No.1405/02.10.02/2007-2008 Customer charges', '2007-02-10')
+  db.exec(`INSERT INTO links (from_id, to_id, source_id, type, sentence, effective)
+    SELECT 1, id, 1, 'repeals', 'The old instructions stand withdrawn.', '[]' FROM circulars WHERE key = 'name:url'`)
+  const found = audit(db).join('\n')
+  for (const expected of [/a list row and its number stored apart: name:twin/, /two entries for one number/,
+    /title is a web address: name:url/, /title is a sentence: name:said/, /date is not the one written for it: name:filed/,
+    /link without words naming it: name:url/]) assert.match(found, expected)
+})
+
+test('a list that yields no row fails the audit; one that the text does not contain does not', () => {
+  const says = 'The circulars listed in Schedule 1 stand repealed.\n'
+  for (const [text, failures] of [[`${says}Schedule 1\n${'Nothing that reads as a row. '.repeat(20)}`, 1],
+    [`${says}Contents: Schedule 1`, 0]] as const) {
+    const db = openDb(':memory:')
+    saveCircular(db, { regulator: 'RBI', url: page(1), title: 'Directions', date: '2026-12-10', kind: 'notification',
+      refs: [], text })
+    rebuildLinks(db)
+    assert.equal(audit(db).filter((p) => p.startsWith('a list was lost')).length, failures)
+  }
+})
+
+test('an empty database, lost links, a part turned whole and a cut number each fail', () => {
+  assert.match(audit(openDb(':memory:')).join(), /holds no circulars/)
+  const db = database()
+  remember(db)
+  db.exec("DELETE FROM links WHERE id = (SELECT MAX(id) FROM links)")
+  assert.match(audit(db).join(), /far fewer links than the last good run: 1, was 2/)
+
+  const cut = database()
+  cut.exec("UPDATE circulars SET key = 'ref:dor5/101001/20202', title = 'x', refs = '[\"DOR.No.5/01.01.001/2020-2\"]' "
+    + "WHERE key LIKE 'ref:dor5%'")
+  assert.match(audit(cut).join(), /link without words naming it/)
+
+  const part = database()
+  part.exec("UPDATE links SET sentence = 'They stand repealed to the extent they concern banks.'")
+  assert.match(audit(part).join(), /repealed whole on words that say part/)
+})
