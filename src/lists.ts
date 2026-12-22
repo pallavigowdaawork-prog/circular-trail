@@ -19,13 +19,15 @@ type Marker = 'serial' | 'ref' | 'date'
 interface Group { lines: Line[]; earlier: boolean }
 
 const SERIAL_ALONE = /^\(?(?:\d{1,3}|[ivx]{1,4})[.)]?$/
-const SERIAL_LEAD = /^(?:\d{1,3}[.)](?!\d)|\([a-z0-9]{1,4}\)|[ivxIVX]{1,4}[.)]|[ivx]{1,4}(?=\s+[A-Z]))\s*\S/
+// (and "a) Circular No.", "19.1. Circular No.", "A. Clause 5 of .." which say what follows the mark)
+const SERIAL_LEAD = new RegExp(String.raw`^(?:(?:\d{1,3}[.)](?!\d)|\([a-z0-9]{1,4}\)|[ivxIVX]{1,4}[.)]|[ivx]{1,4}(?=\s+[A-Z]))\s*\S`
+  + String.raw`|(?:[a-z][.)]|\d{1,3}(?:\.\d{1,3})+\.?)\s*(?:SEBI\s+)?Circular\s*No|(?:and\s+)?[A-Z]\.\s+Clause\b)`)
 const DATE = String.raw`(?:\d{1,2}[-/. ](?:[A-Za-z]{3,9}|\d{1,2})[-/. ,]+\d{2,4}|[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4})`
 // Tables whose first column is not a plain "1.": "7 SEBI/HO/... 27-Dec-19 Subject", "I. Oct 01, 2015 CIR/...".
 const REF_START = String.raw`(?:[A-Z][\w()-]*/|(?:SEBI|RBI)\s+(?:[A-Z]{2,6}\s+)?(?:Circular|Letter|Communication|Notification|Email))`
 const ROW_START = String.raw`(?:\d{1,3}|[IVX]{1,6})\.?\s+(?:${DATE}\b|${REF_START})|${DATE}\s+[\w()-]+/`
 // PDF text can run a whole table page into one line, or end a line with the next row's number.
-const INLINE_ROW = new RegExp(String.raw`(?<!\/)\s(?=${ROW_START}|\d{1,3}\.$)`, 'g')
+const INLINE_ROW = new RegExp(String.raw`(?<!\/)\s(?=${ROW_START}|\d{1,3}\.$|[a-h]\.\s?Circular\s*No|Notwithstanding\s+such\b|[A-H]\.\s?List\s+of\s+circulars)`, 'g')
 const DATED_ROW = new RegExp(`^(?:${ROW_START})`)
 const STARTS_REF = new RegExp(`^${REF_START}`)
 const STARTS_DATE = new RegExp(`^${DATE}`)
@@ -34,14 +36,24 @@ const SERIAL_RANGE = /\bSr\.?\s*nos?\.?\s*(\d+)\s*(?:to|-|–)\s*(\d+)/i
 const HEADING = /^(?:annex(?:ure)?|appendix|schedule|chapter|part)\b/i
 const LIST_LABEL = /\b(annex(?:ure|ed)?|appendix|schedule)\b(?:\s*[-–:]?\s*([IVX]+|\d+|[A-D])\b)?/i
 // a table of circulars whose heading did not survive: "... CIRCULARS S. No. Circular No."
-const COLUMN_HEADER = /\bcirculars\s+S[lr]?\.\s*No\.?\s+Circular\s+No\.?\s*$/i
+const COLUMN_HEADER = /\bcirculars\s+S[lr]?\.\s*No\.?\s+Circular\s+No\.?(?:\s+and\s+Date)?(?:\s+Subject(?:\s*\/\s*Title)?)?\s*$/i
 const DOT_LEADER = /\.{5,}/ // a line of a contents page, in PDF text
 const ABOUT_CIRCULARS = /circular|direction|instruction|notification|guideline/i
 // "2. List of circulars superseded vide <another instrument>": what follows was removed by that one
 const SUB_HEADING = /^(?:\d+\.\s*)?list of .{0,80}?(?:superseded|repealed|withdrawn|rescinded)\s+(?:vide|by)\s+(.+)$/i
-const END_OF_LIST = /^(?:\(?[a-z0-9]{1,4}[.)]\s*)?notwithstanding\b/i
+const END_OF_LIST = /^(?:\(?[a-z0-9]{1,4}[.)]\s*)?(?:notwithstanding|this circular shall come into)\b/i
+const NEXT_LIST = /^[A-H]\.\s*List\s+of\s+circulars\b/i
+const SUB_SERIAL = /^(\d{1,3})\.\d/ // a list numbered 19.1, 19.2 ends where paragraph 20 begins
 const CLAUSE = /^\([a-z]{1,4}\)\s.*\b(?:shall|remain|deemed|will)\b/i
-const PART_ROW = /^[\s\-–:,.]*(?:para(?:graph)?|chapter|section|clause)\b/i
+const PART_ROW = /^[\s\-–:,.]*(?:para(?:graph)?|chapter|section|clause)s?\b/i
+// a table with a second column of circulars, the ones that took over: which column a number stands in is lost
+const SUCCESSORS = /\bvide\s+which\s+(?:superseded|repealed|withdrawn|replaced)\b/i
+const ROW_DATE = /\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g // "18/08/2021", a date column of its own
+// column or list titles that say the rows are not whole circulars, or may not be
+const PARTS_LIST = /\bparagraphs?\s+of\s+(?:certain\s+)?circulars\b/i
+const WHOLE_OR_PART = /\bcircular\s*\/\s*paragraph\b/i
+const PART_BEFORE = /\b(?:clause|para(?:graph)?|chapter|section|annex(?:ure)?)s?\b.{0,60}\bof\s+(?:the\s+)?(?:SEBI\s+)?(?:circular\s*)?(?:no\.?\s*)?$/i
+const MOVED_INTO = /\b(?:subsumed|incorporated|consolidated)\s+(?:under|in|into)\b/i
 const ADJACENT = /^[\s,;&]*(?:and\s+)?$/
 const RBI_PREFIXED = /^ref:rbi\//
 const EMAIL = /\be-?mail dated\b/i // an email is listed beside circulars, and is not one
@@ -90,7 +102,9 @@ function groupRows(lines: Line[], heading: number, self: Self): Group[] {
     for (const line of pieces(lines[i]).slice(i === heading ? 1 : 0)) {
       const t = line.plain.trim()
       if (!t) continue
-      if (END_OF_LIST.test(t)) return rows
+      // "A. List of .. repealed" stops where B begins; a sentence that covers "fully or partially" reads both
+      const next = rows.length && NEXT_LIST.test(t) && NEXT_LIST.test(lines[heading].plain.trim())
+      if ((rows.length && END_OF_LIST.test(t)) || next) return rows
       const other = SUB_HEADING.exec(t)?.[1]
       if (other) {
         earlier = !titleKey(other).startsWith(titleKey(self.title))
@@ -103,6 +117,8 @@ function groupRows(lines: Line[], heading: number, self: Self): Group[] {
       marker ??= first === 'serial' || !unlinked || findDates(t).length ? first : undefined
       // "(b) Approvals granted remain valid." under a numbered list is the text going on, not another row
       if (serial && serialOf(t) === null && unlinked && CLAUSE.test(t)) return rows
+      const under = SUB_SERIAL.exec(rows[0]?.lines[0].plain.trim() ?? '')?.[1]
+      if (under && /^\d/.test(t) && !t.startsWith(`${under}.`) && findDates(t)[0]?.index !== 0) return rows
       const number = marker === 'serial' ? serialOf(t) : null
       const starting = !!marker && starts[marker](t, line)
       if (number !== null && number === 1 && serial > 1) return rows // another numbered list begins
@@ -153,15 +169,19 @@ function rowTargets(named: Named[], text: string): Target[] {
 function toRows(group: Group, self: Self, statuses: boolean): Row[] {
   const joined = joinLines(group.lines)
   const readable = joined.anchors.length ? joined : { ...joined, plain: mendRefs(joined.plain) }
-  const text = joined.plain.replace(PAGE_HEADER, '').replace(/^\s*\(?[\divxIVX]{1,4}[.)]?\s+/, '').trim()
+  const text = joined.plain.replace(PAGE_HEADER, '').replace(/^\s*(?:\(?[\divxIVX]{1,4}[.)]?|\(?[a-z][.)])\s+/, '').trim()
   const complete = statuses && /^\sComplete\b/.test(STATUS_CELL.exec(text)?.[0] ?? '')
   const row = { text: text.slice(0, MAX_ROW_TEXT), serial: serialOf(joined.plain.trim()), earlier: group.earlier, complete }
-  const named = findNamed(readable, readable.plain, 0, self.known, self.key, true).filter((n) => !n.alias)
+  // what follows "subsumed under" is where the content went, not what was removed; and a number buried deeper
+  // than a row is quoted belongs to a paragraph, not to a row
+  const moved = MOVED_INTO.exec(readable.plain)?.index ?? MAX_ROW_TEXT
+  const named = findNamed(readable, readable.plain, 0, self.known, self.key, true)
+    .filter((n) => !n.alias && n.start < Math.min(moved, MAX_ROW_TEXT))
   // "SEBI Circular dated X" names no circular in particular: in a row, the row itself does
   if (named.length && !named[0].target.key.startsWith('name:circular|')) {
     const rest = readable.plain.slice(named[0].end).replace(/\s+/g, ' ')
     const withoutDates = findDates(rest).reduceRight((s, d) => s.slice(0, d.index) + s.slice(d.end), rest)
-    const part = PART_ROW.test(withoutDates)
+    const part = PART_ROW.test(withoutDates.replace(ROW_DATE, '')) || PART_BEFORE.test(readable.plain.slice(0, named[0].start))
     return rowTargets(named, readable.plain).map((target) => ({ ...row, target, part }))
   }
   const date = findDates(text)[0]?.iso
@@ -215,5 +235,8 @@ export function listRows(lines: Line[], at: number, sentence: string, self: Self
   const complete = !range || new Set(rows.map((r) => r.serial)).size === to - from + 1
   const context = lines.slice(found[0].heading, found[0].heading + HEADING_CONTEXT).map((l) => l.plain).join(' ')
   const about = headings ? ABOUT_CIRCULARS.test(context) : true
-  return { rows, clear: found.length === 1 && complete && about }
+  const header = lines.slice(found[0].heading, found[0].heading + MAX_HEADER_LINES).map((l) => l.plain).join(' ')
+  const parts = PARTS_LIST.test(header)
+  return { rows: parts ? rows.map((r) => ({ ...r, part: true })) : rows,
+    clear: found.length === 1 && complete && about && !SUCCESSORS.test(header) && !WHOLE_OR_PART.test(header) }
 }

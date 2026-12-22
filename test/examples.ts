@@ -68,6 +68,25 @@ export const SENTENCES: Example[] = [
       + 'provides for KYC.\nThe Master Circular shall stand modified as under:' },
   { name: 'footnote digit stuck to a year', text: 'The Master Circular for Stock Exchanges and Clearing Corporations dated December 30, 20245, shall stand modified as under:', expect: ['amends name:stock exchanges and clearing corporations|2024-12-30 -'] },
   { name: 'replaced with the new circular', text: `${A} shall be replaced with ${Z} with effect from April 1, 2027.`, expect: ['supersedes 101 2027-04-01'] },
+  { name: 'repealed only as it applies to one kind of bank', text: `${C}, as applicable to agency banks, stands repealed.`, expect: ['amends 103 -'] },
+  // a list is looked for only where the sentence is about circulars
+  { name: 'a cancelled licence is not a repeal of a list', text: `An institution whose licence has been cancelled shall report as under (see ${B}).`, expect: [] },
+  // only the words right before each number say whether a part of it is meant
+  { name: 'clauses of two circulars, stepping over "SEBI circular no."', text: `Clause 2 & 3 of SEBI circular no. ${C} on functions of the committee, and Clause no. 2 (B) of SEBI circular no. ${B}, stands rescinded.`, expect: ['amends 103 -', 'amends 102 -'] },
+  { name: 'one clause covering two numbers', text: `Clause 3 of SEBI circular no. ${C} and ${B} stands rescinded.`, expect: ['amends 103 -', 'amends 102 -'] },
+  { name: 'a regulation cited before two whole circulars', text: `As stated in Regulation 52 (1) of SECC Regulations, 2018, SEBI circular no. ${C} and circular no. ${B} stand repealed with the issuance of this circular.`, expect: ['repeals 103 -', 'repeals 102 -'] },
+  { name: 'one whole, one clause only', text: `SEBI Circular No ${C} and Clause 1(a) of SEBI Circular no. ${B} shall stand repealed.`, expect: ['repeals 103 -', 'amends 102 -'] },
+  { name: 'a format inside a circular', text: `Formats placed at Annexure 1 of this Circular shall replace format at Section E Performance Data in Annexure-A of SEBI Circular no. ${C}.`, expect: ['amends 103 -'] },
+  { name: 'one rescinded, a clause of another amended', text: `With the issuance of this circular, SEBI Circular No. ${C} stands rescinded and Clause 29 of ${B} stands amended as per this circular.`, expect: ['repeals 103 -', 'amends 102 -'] },
+  { name: 'what is amended is not also withdrawn', text: `It has been decided to amend the directions under para 2 (ii) of the aforementioned ${C}, as residents may also open an account and the condition of repatriating idle funds is withdrawn with immediate effect.`, expect: [`amends 103 ${IMMEDIATE}`] },
+  { name: 'corresponding provisions only', text: `The corresponding provisions in the ${A} shall stand repealed.`, expect: ['amends 101 -'] },
+  { name: 'the provisions of a circular are the circular', text: `The provisions of the circular ref. no. ${C} shall stand superseded;`, expect: ['supersedes 103 -'] },
+  { name: 'a section of an Act before the supersession', text: `In exercise of the powers conferred under section 45W of the Reserve Bank of India Act, 1934 and in supersession of ${C}, the Reserve Bank hereby issues these Directions.`, expect: ['supersedes 103 -'] },
+  { name: 'the application date before a whole circular', text: `The provisions of this Circular shall apply to all applications for change in control of Portfolio Manager and Circular No. ${C} shall stand superseded.`, expect: ['supersedes 103 -'] },
+  { name: 'a merger and repeal that is only reported', text: `The Regulations were notified, pursuant to merger and repeal of the ${B}.`, expect: ['unclear 102 -'] },
+  { name: 'a two-column table heading repeals neither column', text: `b) ${C} dated SrNo Subject FMC Circular being repealed SEBI circulars being made applicable ${B} dated May 20, 2013`, expect: [] },
+  // the 124 rows once "rescinded in part" and now "repealed" (sebi:73795, sebi:71271) are right: the sentence
+  // itself says the circulars listed in the Appendix "shall stand rescinded", with no "to the extent"
   // dates
   { name: 'from', text: `${A} shall stand repealed from April 1, 2027.`, expect: ['repeals 101 2027-04-01'] },
   { name: 'on', text: `${A} shall stand repealed on April 1, 2027.`, expect: ['repeals 101 2027-04-01'] },
@@ -92,6 +111,22 @@ const heading = 'Annex\nList of circulars withdrawn\nS No\nDate\nReference\nSubj
 const SEBI_REF = 'SEBI/HO/DDHS/DDHS-POD3/P/CIR/2024/47'
 
 export const LISTS: Example[] = [
+  { name: 'a table of specific paragraphs of circulars', expect: ['amends 201 -'],
+    text: `This circular supersedes the instructions as given in the Annex.\nAnnex - Specific paragraphs of certain circulars that stand superseded\n1. ${L(201, 'DOR.CRE.REC.18/07.10.002/2023-24')} Priority Sector Lending\n` },
+  { name: '"Annex to the circular" begins no list, and "partially repealed" is in part', expect: ['repeals 201 -', 'amends 202 -'],
+    text: `A. List of circulars which shall stand repealed\n1\n${L(201, 'UBD.PCB.Cir.No.4/09.18.201/08-09')}\nAnnex to the circular stands repealed.\nB. List of circulars which shall stand partially repealed\n1\n${L(202, 'UBD.PCB.Cir.No.73/07.51.012/2013-14')}\n` },
+  { name: 'a date column, then only some paragraphs of the circular', expect: ['amends 201 -'],
+    text: `The circulars listed in Annex II stand repealed.\nAnnex II List of circulars\n1. ${L(201, 'DOR.LEG.REC/40/09.07.005/2021-22')} 18/08/2021 Paragraphs 5.2 and 5.3 of the circular on lockers\n` },
+  { name: 'a table that also names what superseded each circular repeals neither', expect: ['unclear 201 -', 'unclear 202 -'],
+    text: `The circulars listed in the Annexure are withdrawn.\nAnnexure\nS. No.\nCircular Referred\nCircular No. vide which Superseded\n1. ${L(201, 'DBOD.No.BP.BC.1/21.04.001/2001-02')} Audit of banks ${L(202, 'DBS.ARS.No.BC.2/08.91.001/2008-09')}\n` },
+  { name: 'rows marked "a) Circular No."', expect: ['supersedes 201 -', 'supersedes 202 -'],
+    text: `This circular is in supersession of the following circulars:\na) Circular No. ${L(201, 'CIR/MIRSD/10/2013')} dated October 28, 2013,\nb) Circular No. ${L(202, 'CIR/MIRSD/11/2013')} dated November 4, 2013.\n` },
+  { name: 'rows numbered 19.1, 19.2 end where paragraph 20 begins', expect: ['supersedes 201 -', 'supersedes 202 -'],
+    text: `This circular is in supersession of the following circulars:\n19.1. Circular No. ${L(201, 'CIR/MIRSD/10/2013')} dated October 28, 2013;\n19.2. Circular No. ${L(202, 'CIR/MIRSD/11/2013')} dated November 4, 2013.\n20. Stock exchanges are advised to:\n20.1. comply with ${L(203, 'CIR/MIRSD/12/2013')};\n20.2. amend the bye-laws;\n20.3. inform members.` },
+  { name: 'rows that name the clause before the circular', expect: ['amends 201 -', 'amends 202 -'],
+    text: `The following clauses of the circulars mentioned hereunder shall stand rescinded:\nA. Clause 5 of SEBI Circular No. ${L(201, 'CIR/DNPD/7/2011')} dated August 10, 2011;\nand B. Clause 3 of SEBI Circular No. ${L(202, 'CIR/DNPD/8/2011')} dated September 7, 2016.\n5. This circular shall come into force September 1, 2019.` },
+  { name: 'where a removed circular went is not itself removed', expect: ['repeals 201 -'],
+    text: `The circulars listed in the Annex stand withdrawn.\nAnnex\nList of circulars\n1. ${L(201, 'RPCD.FID.BC.No.53/12.01.001/2010-11')} Micro Credit, subsumed under ${L(202, 'FIDD.CO.FID.BC.No.1/12.01.033/2024-25')} dated April 1, 2024\n` },
   { name: 'RBI table: one serial line per row, a link or plain text in each', expect: ['repeals 201 -', 'repeals 202 -', 'repeals name:9 aug 76 cy no 1064 cl 1 76 77 facilities to the public|1976-08-09 -'],
     text: `2. Accordingly, the instructions listed in the Annex stand withdrawn.\n${heading}\n1.\n9-Aug-76\nCy.No.1064/CL.1-76/77\nFacilities to the Public\n2.\n2-Apr-85\n${L(201, 'DBOD.No.BP.BC.50/C.469-87')}\nMaintenance of Cash Ratio\n3.\n20-May-87\n${L(202, 'Subject of the third circular')}\nA long subject that goes on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on and on.` },
   { name: 'the contents page also says Annex, and only the real list counts', expect: ['repeals 201 -'],
@@ -159,6 +194,10 @@ export const LISTS: Example[] = [
     text: 'The circulars listed in the Appendix shall stand rescinded to the extent they relate to brokers.\n'
       + 'Appendix LIST OF CIRCULARS S. No. Circular No. Subject Rescission Status\n'
       + `1. ${L(202, 'CIR/MIRSD/2/2011')} A Complete record of trades Partially rescinded to the extent of brokers\n` },
+  { name: 'a repeal read by OCR is never more than possibly affected', expect: ['unclear ref:mrd2019/7 -'],
+    text: '\uE003This circular repeals the circular CIR/MRD/2019/7 dated May 05, 2019.\n' },
+  { name: 'the same words read from the text layer repeal', expect: ['repeals ref:mrd2019/7 -'],
+    text: 'This circular repeals the circular CIR/MRD/2019/7 dated May 05, 2019.\n' },
   { name: 'a footnote that reports a removal', expect: ['unclear ref:mrd2025/18 -', 'unclear ref:mrd2025/37 -'],
     text: '27Inserted with CIR/MRD/2025/93 dated June 26, 2025 which supersedes the Circular no. CIR/MRD/2025/18 dated '
       + 'February 14, 2025 and Circular no.\nCIR/MRD/2025/37 dated March 21, 2025\n' },

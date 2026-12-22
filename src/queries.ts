@@ -2,10 +2,11 @@ import type { DatabaseSync } from 'node:sqlite'
 import { IMMEDIATE, SEVERAL_DATES } from './decide.ts'
 import { titleKey, type Effective } from './extract.ts'
 import { canonical, typed } from './number.ts'
-import { stripAnchors } from './html.ts'
+import { OCR_MARK, stripAnchors } from './html.ts'
 import type { CircularRow, LinkRow, Status } from './store.ts'
 
-const COLUMNS = `id, regulator, key, title, date, url, refs, kind, tracked, text IS NOT NULL AND text != '' AS hasText`
+const COLUMNS = `id, regulator, key, title, date, url, refs, kind, tracked, text IS NOT NULL AND text != '' AS hasText,
+  instr(coalesce(text, ''), char(${OCR_MARK.charCodeAt(0)})) > 0 AS ocr, unread_list AS unreadList`
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const OFFICIAL_SITE = /^https:\/\/(?:[\w-]+\.)*(?:rbi\.org\.in|sebi\.gov\.in)\//
 const NAMED_STATUSES = ['repealed', 'possibly affected', 'amended'] // these include circulars known by name
@@ -28,7 +29,7 @@ function toRow(r: Record<string, unknown>): CircularRow {
   // only the regulators' own pages are "official"
   const url = typeof r.url === 'string' && OFFICIAL_SITE.test(r.url) ? r.url : null
   const refs = JSON.parse(r.refs as string)
-  return { ...(r as unknown as CircularRow), url, refs, tracked: !!r.tracked, hasText: !!r.hasText }
+  return { ...(r as unknown as CircularRow), url, refs, tracked: !!r.tracked, hasText: !!r.hasText, ocr: !!r.ocr, unreadList: !!r.unreadList }
 }
 
 /** Status "according to the circulars tracked here": only links found in the texts we hold count. Never "in force". */
@@ -65,8 +66,14 @@ export function statusOf(db: DatabaseSync, id: number): Status {
 }
 
 /** What a page may say when no change is recorded: of a text nobody read, only that it was not read. */
-export const saysNothing = (tracked: boolean, hasText: boolean): string =>
-  tracked && hasText ? 'It repeals, replaces or amends nothing tracked here.' : 'Its text has not been read here.'
+export function saysNothing(tracked: boolean, hasText: boolean, unreadList = false): string {
+  if (!tracked || !hasText) return 'Its text has not been read here.'
+  return unreadList ? 'What the list it names changes is not known here.' : 'It repeals, replaces or amends nothing tracked here.'
+}
+
+/** Circulars whose own words are not here: whatever they repeal is in no status. */
+export const unheard = (db: DatabaseSync): number => (db.prepare(
+  "SELECT COUNT(*) n FROM circulars WHERE tracked = 0 OR coalesce(text, '') = ''").get() as { n: number }).n
 
 export interface ListQuery {
   q?: string; regulator?: string; status?: string; named?: boolean; limit?: number; offset?: number
@@ -156,7 +163,8 @@ export function getTrail(db: DatabaseSync, id: number) {
     a.type.localeCompare(b.type) || (b.to.date ?? '').localeCompare(a.to.date ?? '')
   return {
     circular: { ...toRow(found), status: statusOf(db, id) },
-    nothingSaid: saysNothing(!!found.tracked, !!found.hasText),
+    nothingSaid: saysNothing(!!found.tracked, !!found.hasText, !!found.unreadList),
+    unheard: unheard(db),
     text: text && text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) : text,
     textTruncated: !!text && text.length > MAX_TEXT,
     changes: linkRows(db, `from_id = ? AND type != 'refers to'`, id).sort(order),

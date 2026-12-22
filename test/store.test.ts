@@ -286,3 +286,16 @@ test('a title and date joins a number only when one master circular of that subj
   assert.equal(stubs(master(1), master(2)), 3)
   assert.equal(stubs(master(1, 'Circular')), 2)
 })
+
+test('a number that two circulars read here both carry needs its date to say which', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Alpha Directions', '2025-04-01', 'Alpha.', ['RBI/2025-26/133', 'No.G-5/08.07.18/2025-26']))
+  saveCircular(db, circular(2, 'Beta Directions', '2025-12-05', 'Beta.', ['RBI/2025-26/133', 'MPD.BC.401/07.01.279/2025-26']))
+  saveCircular(db, circular(3, 'Repeal', '2026-01-10', 'Circular RBI/2025-26/133 stands withdrawn.'))
+  const states = () => listCirculars(db, {}).items.map((c) => `${c.title}: ${c.status!.state}`).sort()
+  rebuildLinks(db)
+  assert.deepEqual(states(), ['Alpha Directions: no repeal found', 'Beta Directions: no repeal found', 'Repeal: no repeal found'])
+  saveCircular(db, circular(3, 'Repeal', '2026-01-10', 'Circular RBI/2025-26/133 dated April 1, 2025 stands withdrawn.'))
+  rebuildLinks(db)
+  assert.deepEqual(states(), ['Alpha Directions: repealed', 'Beta Directions: no repeal found', 'Repeal: no repeal found'])
+})

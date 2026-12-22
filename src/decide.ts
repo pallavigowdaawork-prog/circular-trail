@@ -9,6 +9,7 @@ export interface Decision {
   targets: Named[]
   newer?: Named // set when the sentence says that this newer circular replaces the targets
   wantsList: boolean // the sentence points to a list or annex instead of naming the circulars
+  manner?: string // "repealed in part": a removal verb that took only part
   effective: Effective[]
 }
 
@@ -23,7 +24,7 @@ type Kind = 'repeals' | 'supersedes' | 'amends' | 'replaced'
 interface Verb { kind: Kind; passive: boolean; start: number; end: number }
 
 const AUX = String.raw`(?:stands?|shall\s+stand|shall\s+be|is|are|has\s+been|have\s+been|being)`
-  + String.raw`(?:\s+(?:hereby|now|being|also|no\s+longer|not))*`
+  + String.raw`(?:\s+(?:hereby|now|being|also|fully|partially|partly|no\s+longer|not))*`
 const VERBS: [Kind, boolean, string][] = [
   ['repeals', false, String.raw`\b(?:hereby\s+)?(?:repeals?|rescinds?|revokes?)\b`],
   ['repeals', true, String.raw`\b${AUX}\s+(?:subsumed\s+in\s+these\s+\w+\s+and\s+)?`
@@ -41,6 +42,7 @@ const VERBS: [Kind, boolean, string][] = [
 ].map(([k, p, re]) => [k as Kind, p as boolean, re as string])
 const VERB_RES = VERBS.map(([kind, passive, re]) => ({ kind, passive, re: new RegExp(re, 'gi') }))
 const NOT_A_VERB = /\bas\s+(?:may\s+be\s+)?$|\bany\s+$/i
+const REPORTED = /\bmerger\s+and\s+$/i // "pursuant to merger and repeal of the Regulations" reports an earlier repeal
 const FROM_TIME_TO_TIME = /^\s+from time to time/
 
 // Anything that makes the sentence something other than a plain statement that the circular is repealed or replaced.
@@ -53,17 +55,30 @@ const DOUBT = [
   /\b(?:save\s+(?:for|as)|except(?:\s+for)?|other\s+than|excluding|apart\s+from|barring)\b/i,
   /\b(?:the|such|this|any|said)\s+(?:repeal|withdrawal|rescission|revocation|supersession)\s+of\b/i,
 ]
-const PARTIAL = /\bto\s+(?:such|the)\s+(?:an\s+)?extent|\bin\s+part\b|\bpartial(?:ly)?\b|\bextent\s+\w+\s+relate/i
+// ("as applicable to agency banks": repealed for them, not for whoever else it binds)
+const PARTIAL = /\bas\s+applicable\s+to\b|\bto\s+(?:such|the)\s+(?:an\s+)?extent|\bin\s+part\b|\bpartial(?:ly)?\b|\bextent\s+\w+\s+relate/i
 const PART_OF_DOC = new RegExp(String.raw`\b(?:para(?:graph)?s?|clauses?|chapters?|sections?|annex(?:ure)?s?|tables?`
-  + String.raw`|items?|sub-\w+|(?:regulations?|rules?)\s+\d)`, 'i')
+  + String.raw`|appendix|items?|sub-\w+|corresponding\s+provisions|(?:regulations?|rules?)\s+\d)`, 'i')
 const TEXT_CHANGE = /\bfor\s+the\s+(?:words?|figures?|letters?|expression)\b/i // "for the words X, Y shall be substituted"
-const PART_PREPOSITION = /\b(?:of|in|under)\s+(?:the\s+)?$/i
+const PART_PREPOSITION = /\b(?:of|in|under)\s*$/i
+// what may stand between "of" and a circular's number: "of the aforementioned SEBI (Master) Circular No."
+const BEFORE_NUMBER = new RegExp(String.raw`(?:(?:\b(?:the|aforementioned|aforesaid|said|above|earlier|SEBI|RBI`
+  + String.raw`|Master|circulars?|ref(?:erence)?|nos?)\b|[.:])\s*)+$`, 'i')
+const ONLY_JOINS = /^(?:\s|,|&|\band\b|\bdated\b)*$/i // "Clause 3 of X and Y": Y is read like X
+// "the circulars listed at Appendix III of X" removes what is listed, not X
+const LIST_INSIDE = /\blisted\s+(?:at|in)\s+(?:the\s+)?(?:appendix|annex(?:ure)?|schedule)\b[^,;]{0,20}\bof$/i
+// a table heading over two columns, "FMC Circular being repealed | SEBI circulars being made applicable"
+const TWO_KINDS = /\bbeing\s+repealed\b[^.]{0,40}\bbeing\s+made\s+applicable\b/i
 export const LIST_CUE = new RegExp(String.raw`\b(?:following|listed|list|annex(?:ed|ure)?|appendix|schedule|enclosed|below`
   + String.raw`|attached|hereunder|as\s+under)\b`, 'i')
+// a list is taken for one of circulars only when the sentence says so: not licences cancelled or profit withdrawn
+const CIRCULAR_NOUN = /\b(?:circular|direction|instruction|notification|guideline|communication|letter)s?\b/i
+// government notifications, and a list that is merely "(enclosed)"
+const NOT_OUR_LIST = /\b(?:General|Gazette)\s+Notifications?\b|\bnotification\s+number\s+S\.\s?O\.|\(enclosed\)|\benclosed\s+Master\s+(?:Circular|Direction)\b|^\s*Annex(?:ure)?\b[^,]{0,20}\bto\s+the\s+circular\b/gi
 const NOT_A_TARGET_AFTER = new RegExp(String.raw`\b(?:vide|via|under|pursuant to|in terms of|as per|according to`
   + String.raw`|as notified in|without prejudice to|subject to|read with|in accordance with)`
   + String.raw`\s+(?:the\s+)?[:,]?\s*$`, 'i')
-const ISSUED_VIDE = /\b(?:issued|contained|specified|prescribed)\s+(?:vide|in)\s*[:,]?\s*$/i
+const ISSUED_VIDE = /\b(?:issued|contained|specified|prescribed|notified)\s+(?:vide|in)\s*[:,]?\s*(?:the\s+)?$/i
 const RELATIVE_CLAUSE = /,\s*(?:which|that|who)\b[^,;]*,/g
 const PREDICATE_START = /\b(?:shall|should|must|will|is|are)\b/i
 
@@ -137,12 +152,33 @@ function insideRelativeClause(maskedText: string, n: Named): boolean {
   return [...maskedText.matchAll(RELATIVE_CLAUSE)].some((m) => n.start > m.index && n.end < m.index + m[0].length)
 }
 
+const removal = (verb: string): string => (/rescind|rescission/i.test(verb) ? 'rescinded'
+  : /withdr[ae]w/i.test(verb) ? 'withdrawn' : /super[sc]e|replace/i.test(verb) ? 'superseded' : 'repealed')
+
+/** For each circular, whether the words leading to its own name say only a part of it is meant. */
+function partsOf(text: string, named: Named[], targets: Named[], from: number): Map<Named, boolean> {
+  const parts = new Map<Named, boolean>()
+  let previous = false
+  for (const t of targets) {
+    const after = Math.max(from, ...named.filter((n) => n.end <= t.start).map((n) => n.end))
+    const gap = text.slice(after, t.start)
+    const lead = gap.replace(BEFORE_NUMBER, '').trimEnd()
+    previous = (PART_PREPOSITION.test(lead) && PART_OF_DOC.test(lead))
+      || (after > from && ONLY_JOINS.test(findDates(gap).reduceRight((s, d) =>
+        s.slice(0, d.index) + s.slice(d.index + d.text.length), gap).replace(BEFORE_NUMBER, '')) && previous)
+    parts.set(t, previous)
+  }
+  return parts
+}
+
 /** The sentence's verbs, each with the circulars it acts on. Circulars it merely mentions are not returned. */
 export function decide(text: string, named: Named[], issued: string, fallback: Effective[]): Decision[] {
   const plain = mask(text, named)
   const verbs = verbsIn(plain)
   const sentenceDates = readEffective(plain, issued)
   const out: Decision[] = []
+  if (TWO_KINDS.test(text)) return out
+  const objects = new Set<Named>() // what an earlier "amends X" acts on is not also "X ... is withdrawn"
   verbs.forEach((verb, i) => {
     const start = Math.max(i ? verbs[i - 1].end : 0, text.lastIndexOf(';', verb.start) + 1)
     const semicolon = text.indexOf(';', verb.end)
@@ -156,36 +192,53 @@ export function decide(text: string, named: Named[], issued: string, fallback: E
     const inScope = (n: Named) => !isInstrument(n) && (verb.passive
       ? n.end <= verb.start && n.start >= start && !insideRelativeClause(plain, n)
       : n.start >= verb.end && n.end <= reach)
-    const targets = named.filter(inScope)
+    const found = named.filter((n) => inScope(n) && !(verb.passive && objects.has(n)))
+    const from = verb.passive ? start : verb.end
+    const targets = found.filter((n) => !LIST_INSIDE.test(text.slice(from, n.start).replace(BEFORE_NUMBER, '').trimEnd()))
+    if (!verb.passive) targets.forEach((t) => objects.add(t))
     const isSubject = (n: Named) => !n.alias && n.end <= verb.start && n.end >= start
       && verb.start - n.end <= SUBJECT_REACH
     if (!verb.passive && named.some(isSubject)) return
     // "in partial modification of circular X, banks shall not ..": the "not" is the new instruction, not a doubt
     const modifying = /^in\s/i.test(plain.slice(verb.start, verb.end))
     const clause = plain.slice(start, modifying ? verb.end : end)
-    const first = targets[0]?.start
-    const partOf = first !== undefined && PART_PREPOSITION.test(text.slice(Math.max(0, first - VERB_LOOKBACK), first))
-      && PART_OF_DOC.test(text.slice(verb.passive ? start : verb.end, first))
-    const partial = PARTIAL.test(plain.slice(verb.passive ? start : verb.start, end)) || partOf
+    const partial = PARTIAL.test(plain.slice(verb.passive ? start : verb.start, end))
       || (verb.kind === 'replaced' && TEXT_CHANGE.test(text))
     const newer = verb.kind !== 'replaced' ? undefined
       : named.find((n) => n.start >= verb.end && !n.alias && !targets.includes(n))
     const doubtful = DOUBT.some((re) => re.test(clause))
-    const wantsList = !targets.length && LIST_CUE.test(plain) && (verb.kind === 'repeals' || verb.kind === 'supersedes')
+    const about = plain.replace(NOT_OUR_LIST, ' ')
+    const wantsList = !targets.length && LIST_CUE.test(about) && CIRCULAR_NOUN.test(about)
+      && (verb.kind === 'repeals' || verb.kind === 'supersedes')
     if (!targets.length && !wantsList) return
-    const replacedAs: LinkType = newer && !partial ? 'supersedes' : partial ? 'amends' : 'unclear'
-    let type: LinkType = verb.kind === 'replaced' ? replacedAs : verb.kind
-    if (partial && type !== 'amends' && type !== 'unclear') type = 'amends'
-    if (doubtful) type = 'unclear'
     // a date belongs to the verb before it, or to the first verb when it comes first
     const owner = (index: number) => Math.max(0, verbs.findLastIndex((v) => v.start < index)) === i
     const read = readEffective(plain, issued, targets.length, owner)
-    const own = type === 'unclear' ? [] : read ?? sentenceDates ?? fallback
-    const paired = own.length === targets.length && own.length > 1
-    const one = (t: Named, k: number): Decision =>
-      ({ type, targets: [t], newer, wantsList: false, effective: [own[k]] })
-    if (paired) out.push(...targets.map(one))
-    else out.push({ type, targets, newer, wantsList, effective: own })
+    const decision = (part: boolean, group: Named[], dates: Effective[]): Decision => {
+      const replacedAs: LinkType = newer && !part ? 'supersedes' : part ? 'amends' : 'unclear'
+      let type: LinkType = verb.kind === 'replaced' ? replacedAs : verb.kind
+      const removes = type === 'repeals' || type === 'supersedes'
+      if (part && removes) type = 'amends'
+      if (doubtful) type = 'unclear'
+      const manner = part && removes && !doubtful ? `${removal(text.slice(verb.start, verb.end))} in part` : undefined
+      return { type, targets: group, newer, wantsList, manner, effective: type === 'unclear' ? [] : dates }
+    }
+    const own = read ?? sentenceDates ?? fallback
+    if (REPORTED.test(plain.slice(0, verb.start))) {
+      out.push({ type: 'unclear', targets, newer, wantsList: false, manner: 'said to be repealed earlier', effective: [] })
+      return
+    }
+    const parts = partsOf(text, named, targets, from)
+    const isPart = (t: Named) => partial || parts.get(t)!
+    if (own.length === targets.length && own.length > 1) {
+      out.push(...targets.map((t, k) => decision(isPart(t), [t], [own[k]])))
+    } else if (wantsList) out.push(decision(partial, [], own))
+    else {
+      for (const part of [false, true]) {
+        const group = targets.filter((t) => isPart(t) === part)
+        if (group.length) out.push(decision(part, group, own))
+      }
+    }
   })
   return out
 }

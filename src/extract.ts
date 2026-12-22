@@ -26,7 +26,7 @@ const MAX_REFERRING_SENTENCE = 900
 const REPLACEMENT_BEFORE = new RegExp(String.raw`\b(?:replaced|substituted|superseded)\s+(?:with|by)\s+(?:the\s+)?$`
   + String.raw`|\bin\s+(?:place|lieu)\s+of\s+$`, 'i')
 const REPLACEMENT_REACH = 30
-const SHORT_TAIL = 100 // this little after a list's heading is no list
+const QUOTE_END = 40
 const BARE_DATE = /^name:(?:master )?circular\|/
 const IMPLICIT_ALIAS_NOUNS = ['Directions', 'Guidelines', 'Master Direction', 'Regulations']
 // a list this circular only reports on: "the circulars listed in the Appendix ... were rescinded"
@@ -37,12 +37,6 @@ const REMOVAL_WORDS: [RegExp, string][] = [
 
 const removalWord = (sentence: string): string => REMOVAL_WORDS.find(([re]) => re.test(sentence))?.[1] ?? 'repealed'
 
-/** The stored text stops at the list's own heading, as when a page carries only the front of a long circular. */
-function cutOff(text: string, sentence: string): boolean {
-  const name = /\b(?:schedule|annexure|annex|appendix)[ -]?\w{0,4}/i.exec(sentence)?.[0]
-  return !!name && text.length - text.lastIndexOf(name) < name.length + SHORT_TAIL
-}
-
 /** The numbers after "which supersedes", and the one just before "stands withdrawn". */
 function reportedRemovals(text: string, named: Named[]): Named[] {
   const by = WHICH_REMOVES.exec(text)
@@ -52,13 +46,12 @@ function reportedRemovals(text: string, named: Named[]): Named[] {
 }
 
 /** What each row of the list says, given how clear the list is and what the sentence does to it. */
-function fromList(list: List, type: LinkType, sentence: string, effective: Effective[]): Mention[] {
+function fromList(list: List, type: LinkType, sentence: string, effective: Effective[], manner?: string): Mention[] {
   return list.rows.map((row) => {
     const m: Mention = { type, target: row.target, sentence, row: row.text, effective }
     const removal = type === 'repeals' || type === 'supersedes'
     if (row.earlier) return { ...m, type: 'unclear', manner: `said to be ${removalWord(sentence)} earlier`, effective: [] }
     if (row.part && removal) return { ...m, type: 'amends', manner: `${removalWord(sentence)} in part` }
-    const manner = partWords(type, sentence)
     // a repeal, whole or part, is the strongest thing said here: only a list that is clearly the one gets it
     if ((removal || manner) && !list.clear) return { ...m, type: 'unclear', effective: [] }
     // "rescinded to the extent they relate to X", and the table says of this row: the extent is all of it
@@ -93,11 +86,6 @@ function annexedRemovals(lines: Line[], at: Sentence, known: Self['known'], self
   }
   return out
 }
-
-/** "(to the extent ...) shall stand rescinded" is a repeal in part, said of a sentence that names its circulars. */
-const partWords = (type: LinkType, sentence: string): string | undefined =>
-  type === 'amends' && /\b(?:repeal|rescind|withdr[ae]w|supers[ec]ede)/i.test(sentence)
-    ? `${removalWord(sentence)} in part` : undefined
 
 /** "circular dated D" is the numbered circular of that date, when this text names exactly one. */
 function byDate(mentions: Mention[]): Mention[] {
@@ -184,14 +172,13 @@ export function extractLinks(doc: Doc, known: { key: string; title: string }[], 
       d.targets.forEach((t) => used.add(t))
       if (d.newer) used.add(d.newer)
       for (const t of d.targets) {
-        const manner = partWords(d.type, s.text)
-        emit({ type: d.type, target: t.target, newer: d.newer?.target, sentence: s.text, manner,
+        emit({ type: d.type, target: t.target, newer: d.newer?.target, sentence: s.text, manner: d.manner,
           effective: d.effective })
       }
       if (!d.wantsList) continue
       const list = listRows(lines, s.line, s.text, self)
-      if (!list.rows.length && !cutOff(doc.text, s.text)) lost.push(s.text) // the audit fails on a list that gave nothing
-      fromList(list, d.type, s.text, d.effective).forEach(emit)
+      if (!list.rows.length) lost.push(s.text) // the circular is marked as naming a list we could not read
+      fromList(list, d.type, s.text, d.effective, d.manner).forEach(emit)
     }
     const past = !decisions.length && !s.quoted && LIST_CUE.test(s.text) ? PAST_REMOVAL.exec(s.text)?.[1] : undefined
     if (past && !named.some((n) => !n.alias && n.start > s.text.search(PAST_REMOVAL))) {
@@ -225,6 +212,20 @@ export function extractLinks(doc: Doc, known: { key: string; title: string }[], 
   const resolved = byDate(mentions)
   const changed = new Set(resolved.filter((m) => m.type !== 'refers to').map((m) => m.target.key))
   // a bare date does not say which circular: not enough to make one of, only to mention
-  return resolved.filter((m) => m.type !== 'refers to'
+  const kept = resolved.filter((m) => m.type !== 'refers to'
     || (!changed.has(m.target.key) && !BARE_DATE.test(m.target.key)))
+  return capScanned(kept, lines.filter((l) => l.ocr).map((l) => l.plain))
+}
+
+/** OCR misreads letters and digits, so what rests on it is never more than "possibly affected". */
+function capScanned(mentions: Mention[], scanned: string[]): Mention[] {
+  if (!scanned.length) return mentions
+  const flat = (s: string) => s.replace(/\s+/g, '')
+  const read = flat(scanned.join(''))
+  // either end is enough: a sentence or a row can run on from a page with its own text, or onto one
+  const fromScan = (quote: string) =>
+    read.includes(flat(quote).slice(0, QUOTE_END)) || read.includes(flat(quote).slice(-QUOTE_END))
+  return mentions.map((m) => (m.type !== 'refers to' && (fromScan(m.sentence) || (m.row && fromScan(m.row)))
+    ? { ...m, type: 'unclear', effective: [], manner: undefined }
+    : m))
 }

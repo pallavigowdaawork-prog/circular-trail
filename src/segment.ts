@@ -1,8 +1,10 @@
 // Step 1 of extraction: cut a circular's text into lines (with the links they carry) and sentences.
 // Anchors survive HTML-to-text as \uE000href\uE001label\uE002 markers; `plain` is the text without them.
 
+import { OCR_MARK } from './html.ts'
+
 export interface Anchor { start: number; end: number; href: string; label: string }
-export interface Line { index: number; plain: string; anchors: Anchor[] }
+export interface Line { index: number; plain: string; anchors: Anchor[]; ocr?: boolean }
 export interface Sentence { text: string; line: number; start: number; quoted: boolean; history: boolean }
 
 const LONG_QUOTE = 250 // a quotation this long is replacement text, not something the circular itself says
@@ -16,7 +18,8 @@ const HISTORY = new RegExp(String.raw`^\d{1,3}\s?[A-Z]|\bReference:`
 const MAX_SENTENCE = 900
 const CONTENTS = /\bTable of Contents\b/i
 
-function parseLine(marked: string, index: number): Line {
+function parseLine(raw: string, index: number): Line {
+  const marked = raw.replaceAll(OCR_MARK, '')
   let plain = ''
   const anchors: Anchor[] = []
   let last = 0
@@ -26,7 +29,7 @@ function parseLine(marked: string, index: number): Line {
     plain += m[2]
     last = m.index + m[0].length
   }
-  return { index, plain: plain + marked.slice(last), anchors }
+  return { index, plain: plain + marked.slice(last), anchors, ocr: marked !== raw }
 }
 
 // A sentence cut by the page layout right after "Sr. Nos." stays one sentence (the line break stays in it, so the
@@ -35,7 +38,7 @@ function parseLine(marked: string, index: number): Line {
 const PAGE_HEADING = new RegExp(String.raw`\s(?=(?:APPENDIX|ANNEXURE|SCHEDULE)\b`
   + String.raw`|(?:Appendix|Annexure|Annex)(?:[ -]?[\dIVX]+)?\s?[:–-]\s?List of\b)`)
 const WRAPPED = /\b(?:nos?|sr)\.?\s*$/i
-const NUMBER_NEXT = /^(?:\d|(?:SEBI|CIR|HO)\s?\/)/
+const NUMBER_NEXT = /^\uE003?(?:\d|(?:SEBI|CIR|HO)\s?\/)/
 function joinWrapped(raw: string[]): string[] {
   const out: string[] = []
   for (const line of raw) {

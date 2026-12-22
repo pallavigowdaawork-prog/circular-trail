@@ -65,8 +65,9 @@ export function findRefs(s: string): string[] {
 /** Titles of tracked circulars that can safely be recognised in prose: formal ones that no other circular shares. */
 export function recognisableTitles(known: { key: string; title: string }[]): { key: string; tk: string }[] {
   const formal = known.filter((k) => FORMAL_TITLE.test(k.title))
-  return formal.filter((k) => formal.filter((o) => titleKey(o.title) === titleKey(k.title)).length === 1)
-    .map((k) => ({ key: k.key, tk: squash(k.title) }))
+  const uses = new Map<string, number>() // counted once: comparing each title with each other takes minutes
+  for (const k of formal) uses.set(titleKey(k.title), (uses.get(titleKey(k.title)) ?? 0) + 1)
+  return formal.filter((k) => uses.get(titleKey(k.title)) === 1).map((k) => ({ key: k.key, tk: squash(k.title) }))
 }
 
 function targetFromAnchor(href: string, label: string): Target | null {

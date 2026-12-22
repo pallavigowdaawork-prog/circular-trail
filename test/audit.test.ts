@@ -1,3 +1,4 @@
+import { getTrail } from '../src/queries.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { audit, remember } from '../src/audit.ts'
@@ -37,16 +38,18 @@ test('the audit fails on each statement the data has no right to make', () => {
     /link without words naming it: name:url/]) assert.match(found, expected)
 })
 
-test('a list that yields no row fails the audit; one that the text does not contain does not', () => {
+test('a list that yields no row marks its circular, and fails the audit where the mark is missing', () => {
   const says = 'The circulars listed in Schedule 1 stand repealed.\n'
-  for (const [text, failures] of [[`${says}Schedule 1\n${'Nothing that reads as a row. '.repeat(20)}`, 1],
-    [`${says}Contents: Schedule 1`, 0]] as const) {
-    const db = openDb(':memory:')
-    saveCircular(db, { regulator: 'RBI', url: page(1), title: 'Directions', date: '2026-12-10', kind: 'notification',
-      refs: [], text })
-    rebuildLinks(db)
-    assert.equal(audit(db).filter((p) => p.startsWith('a list was lost')).length, failures)
-  }
+  const db = openDb(':memory:')
+  saveCircular(db, { regulator: 'RBI', url: page(1), title: 'Directions', date: '2026-12-10', kind: 'notification',
+    refs: [], text: `${says}Schedule 1\n${'Nothing that reads as a row. '.repeat(20)}` })
+  rebuildLinks(db)
+  const lost = () => audit(db).filter((p) => p.startsWith('a list was lost')).length
+  assert.equal(db.prepare('SELECT unread_list n FROM circulars').get()!.n, 1)
+  assert.equal(lost(), 0)
+  assert.match(getTrail(db, 1)!.nothingSaid, /list it names/)
+  db.exec('UPDATE circulars SET unread_list = 0')
+  assert.equal(lost(), 1)
 })
 
 test('an empty database, lost links, a part turned whole and a cut number each fail', () => {

@@ -35,5 +35,14 @@ export function canonical(ref: string): string {
   return date === undefined ? spelled : `${spelled}|${date}`
 }
 
+/**
+ * Two spellings of one number inside one document: "DBR.BP.BC.25" and "DBOD.BP.BC.25" of one file and year, or
+ * "2014" cut from "2014-15". The department letters may differ; serial, file number and year may not.
+ */
+export function sameNumber(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((n) => /^[a-z]*(\d+)((?:\/\d+)+)\/((?:19|20)\d\d)(?:\d\d)?\d?$/.exec(n))
+  return !!x && !!y && Number(x[1]) === Number(y[1]) && x[2] === y[2] && x[3] === y[3]
+}
+
 /** A number as someone types it, "CIR-MRD-DP-22-2010" too. */
 export const typed = (s: string): string => canonical(!/[\s/]/.test(s) && s.split('-').length > 2 ? s.replace(/-/g, '/') : s)

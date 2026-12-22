@@ -30,4 +30,5 @@ export function tidy(s: string): string {
     .replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
 }
 
-export const stripAnchors = (s: string): string => s.replace(/[^]*([^]*)/g, '$1')
+export const OCR_MARK = '\uE003' // begins every line that was read by OCR
+export const stripAnchors = (s: string): string => s.replaceAll(OCR_MARK, '').replace(/[^]*([^]*)/g, '$1')

@@ -2,7 +2,7 @@
 
 Follows RBI and SEBI circulars and shows how each one changes earlier ones, with the sentence that says so. This is not legal advice: statuses and links are "according to the circulars tracked here", were extracted by rules (nothing was checked by a human), and can be wrong or incomplete. Check the quoted sentence and the official source.
 
-> **Status, 22 Dec 2026.** An AI agent checked every joined entry and 60 random circulars against the official texts, before the latest small changes: no circular was wrongly shown as repealed. "No repeal found" is less reliable: 3 of the 20 sampled were in fact repealed, wholly or in part, or said to be. A search through all 405 such entries found about 20 wrong, and there may be more; 5 of those are now corrected. No person has checked it.
+> **Status, 22 Dec 2026.** Checked by an AI agent; no person has checked it. All 106 repeal links read from running text were read, and 30 random repeals from annexed lists in the newest documents were compared with those documents' words; those checks found several kinds of false repeal, which were fixed before the draw was repeated. Other false repeals may remain. "No repeal found" is weaker still: on an earlier, much smaller database 3 of 20 sampled were in fact repealed, wholly or in part, and that check has not been repeated.
 
 ## Run it
 
@@ -15,7 +15,9 @@ Needs Node 24 or newer (developed on Node 26) and network access for the first u
     npm run audit     # checks the database against its stored texts; also run after every update
     npm run mcp       # MCP server on stdio: tools search_circulars, get_trail
 
-An update reads the latest 120 RBI notifications and the newest 50 or so SEBI circulars and master circulars, and keeps what earlier updates added. `npm run update -- --reparse` re-reads the cached pages in `.cache/` after a rule change.
+An update reads the latest 120 RBI notifications (`--rbi 1600` for more), SEBI's listings and sitemap, and the circulars those link to, and keeps what earlier updates added. `npm run update -- --reparse` re-reads the cached pages in `.cache/` after a rule change. A site that refuses a request is left alone; RBI's PDF host answers with a bot check, so nothing is read from it.
+
+The database built on 22 Dec 2026 has 2,158 circulars read with their text (1,592 RBI, 566 SEBI), 49 whose text could not be read, and 3,721 known only by name. 2,406 entries show as repealed, 898 as possibly affected and 2,624 as "no repeal found", 902 of those known only by name.
 
 ## What you get
 
@@ -26,20 +28,20 @@ An update reads the latest 120 RBI notifications and the newest 50 or so SEBI ci
 
 ## How it works
 
-It reads the RBI notifications feed and pages and the SEBI listings and PDFs, one request a second. Rules split the text into sentences, find the circulars named, decide what each sentence does and read annexed lists row by row. If it is not clear which list a sentence means, its rows are "possibly affected", never "repealed", and so is a circular that a footnote only reports as removed. Two numbers are one circular only if department, serial and year agree once spelling differences are set aside (`number.ts`). A master circular cited by title and date is joined to a number only when the words around that number name the same subject. `identity.ts` also joins a title and date to a circular read here when most title words match, and ignores the year when comparing SEBI "/I/" numbers.
+It reads the RBI notifications and the SEBI pages and PDFs, one request a second; scanned pages are read by OCR, offline. Rules split the text into sentences, find the circulars named, decide what each sentence does and read annexed lists row by row. What a sentence or row read by OCR says is never more than "possibly affected": OCR text never proves a repeal. The same is true of a list that could be one of several, of a table that also names what superseded each circular, and of a footnote that only reports a removal. "Clause 5 of X" is a change in part. A circular pointing to a list that could not be read says so on its page. A number carried by two circulars read here is treated as neither one's. Faults in a regulator's own page are listed, with the reason, in `audit.ts`.
 
 ## The audit
 
-It fails on an empty or much smaller database (a tenth below the last run that passed); a circular read here whose date, title or link is not its own; a quote that is not in its source; a repeal or list link whose words do not name the circular; a whole repeal on words that say "in part"; an effective date the quote does not give; a list with no row read; two numbers in one entry, or one number in two.
+It fails on an empty or much smaller database (a tenth below the last run that passed); a circular read here whose date, title or link is not its own; a quote that is not in its source; a repeal or list link whose words do not name the circular; a whole repeal on words that say "in part"; an effective date the quote does not give; a list with no row read and no mark saying so; two numbers in one entry, or one number in two.
 
 It cannot catch a repeal never extracted, wording it does not look for, losses under a tenth, who did the repealing, a reference or unclear link turned into a repeal, the title of a circular known only by name, a missing date, a wrong join that leaves no second number, or a wrong target that the same row also names. In a link to an official page only the id is checked, not the site. Passing does not prove the data right.
 
 ## Known limits
 
-- Coverage is small. SEBI's paging request answered "Unauthorized Request Blocked", so only the first listing pages are read. Circulars known only by name have no text here.
-- "No repeal found" means only that none was found. The three wrong ones in the sample are each one number written two ways, which is not joined: "DF3" for "DOF3", "MD" for "IMD", and the same number under "MFD" and "IMD". A tracked text may repeal the circular and still be missed: in a jumbled table, inside a footnote worded another way (sebi:89245, "superceded ... 2016/58", is listed only as a reference), or under an unusual number.
+- Coverage is partial: what SEBI's listings and sitemap and the RBI ids asked for reach. SEBI's paging request answered "Unauthorized Request Blocked" and is not used. Most entries known only by name are old circulars that lists and footnotes cite.
+- "No repeal found" means only that none was found. A text may repeal the circular and still be missed: in a list that could not be read, in a jumbled table, in a footnote worded another way, or under a number spelled differently ("DF3" for "DOF3", "MD" for "IMD").
 - One circular can have two entries, where documents spell its department differently, leave the office out of an old number, or cite a master circular by title only. So an old circular can show "rescinded in part" on one entry and "repealed" on another.
 - "HO/38/30/12(3)" and "1(23)", and "1-2/2015" and "12/2015", would read as one number (none occurs today).
-- sebi:94623's two FMC annexures are multi-column tables: entries without a readable number are missing, the rest are only "possibly affected". In a master circular's list, rows not newly rescinded are "said to be rescinded earlier", not checked against the earlier circular.
-- rbi:13794 is a PDF with no readable text. Tables and images are not read. Short names such as "the aforesaid circular" resolve only when one circular fits.
+- In multi-column tables, entries without a readable number are missing and the rest may be only "possibly affected". In a master circular's list, rows not newly rescinded are "said to be rescinded earlier", not checked against the earlier circular.
+- Pages with no date and PDFs whose text comes out as noise are not read. Short names such as "the aforesaid circular" resolve only when one circular fits.
 - Not legal advice. Read the quoted sentence and the official page.

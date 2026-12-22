@@ -14,6 +14,7 @@ interface Data {
   refersTo: LinkRow[]
   referredToBy: LinkRow[]
   nothingSaid: string
+  unheard: number
 }
 
 const LIST_FROM = 4 // this many circulars under one sentence are a list: one tape entry, rows folded
@@ -77,6 +78,7 @@ function Slip({
             · said in <Link to={pathOf(link.statedIn)}>{link.statedIn.title}</Link>
           </>
         )}
+        {link.statedIn.ocr && ' · from a circular partly read by OCR, may contain mistakes'}
         {link.statedIn.url && (
           <>
             {' '}
@@ -175,7 +177,7 @@ function Stretch({ links, pick, page, later }: { links: LinkRow[]; pick: Pick; p
   })
 }
 
-function Sheet({ c }: { c: CircularRow }) {
+function Sheet({ c, unheard }: { c: CircularRow; unheard: number }) {
   return (
     <section className="sheet" aria-label="The circular">
       <div className="band down" />
@@ -201,7 +203,10 @@ function Sheet({ c }: { c: CircularRow }) {
           </span>
         ))}
       </p>
-      <p className="small">Status according to the circulars tracked here only.</p>
+      <p className="small">
+        Status according to the circulars read here only. {unheard.toLocaleString('en-IN')} others are known only
+        by name or have no readable text: what they repeal is not counted.
+      </p>
       {c.url && (
         <p>
           <a href={c.url} target="_blank" rel="noreferrer">
@@ -209,6 +214,8 @@ function Sheet({ c }: { c: CircularRow }) {
           </a>
         </p>
       )}
+      {c.ocr && <p className="small">Some pages were scans, read by OCR: that text may contain mistakes.</p>}
+      {c.unreadList && <p className="small">This circular names a list of circulars that could not be read.</p>}
       {!c.hasText && (
         <p className="small">
           {c.tracked
@@ -258,7 +265,7 @@ export function Trail({ id }: { id: string }) {
   const pick: Pick = (l) => (l.from.id === c.id ? l.to : l.from)
   return (
     <article className="desk">
-      <Sheet c={c} />
+      <Sheet c={c} unheard={data.unheard} />
       <div className="trail">
         <div className="run">
           <Tape marks={marks} height={height} />
