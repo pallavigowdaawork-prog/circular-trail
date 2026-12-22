@@ -3,7 +3,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { findDates } from './dates.ts'
 import { STATUS_CELL } from './lists.ts'
-import { nameKey, refKey, titleKey, type Mention, type Target } from './extract.ts'
+import { findRefs, nameKey, refKey, titleKey, type Mention, type Target } from './extract.ts'
 import { stripAnchors } from './html.ts'
 import { canonical } from './number.ts'
 
@@ -34,6 +34,8 @@ function onDate(rows: TrackedRow[], key: string): TrackedRow | undefined {
   else {
     const wanted = words(subject)
     same = same.filter((r) => {
+      // "Master Circular of CRAs": the short name the title itself gives in brackets
+      if (r.title.toLowerCase().includes(`(${subject})`)) return true
       const title = words(nameKey(r.title, date).slice('name:'.length).split('|')[0])
       const shared = [...wanted].filter((w) => title.has(w)).length
       return shared >= MIN_SUBJECT_WORDS && shared >= Math.min(wanted.size, title.size) * SUBJECT_OVERLAP
@@ -72,10 +74,36 @@ class Names {
 const PAGE_FOOTER = /(?:Page \d+ of \d+|(?:Master Circular for [\w ]{3,60}? as on \w+ \d{1,2}, \d{4} )?Back to Index)/g
 const DATE_COLUMN = /^\s*(?:\d{1,2}[- ][A-Z][a-z]{2,8}[- ]\d{2,4}|[A-Z][a-z]{2,8} \d{1,2}, \d{4})\s+(?=\S+\s*\/)/
 
+/** The numbers written in `text`, in the order they stand. */
+const numbersIn = (text: string): string[] => findRefs(text).sort((a, b) => text.indexOf(a) - text.indexOf(b))
+
+// (an A.P. circular's number is kept with its date after "|")
+const bare = (refs: string[]): string[] => refs.map((r) => canonical(r.split('|')[0]))
+
+// what may stand between two numbers of one table cell: nothing, or the broken start of the second ("SE BI/")
+const SAME_CELL = /^[\s,;&]*(?:and\s+)?(?:S\s?E\s?B\s?I\s?\/?\s?)?$/
+
+/** A table cell may hold a second circular's number beside this one's: drop it. Numbers in the subject stay. */
+function withoutOthers(text: string, target: Target): string {
+  const own = bare(target.refs)
+  if (!own.length) return text
+  const cells: string[][] = []
+  let end = -1
+  for (const n of numbersIn(text)) {
+    const at = text.indexOf(n)
+    if (end >= 0 && SAME_CELL.test(text.slice(end, at))) cells.at(-1)!.push(n)
+    else cells.push([n])
+    end = at + n.length
+  }
+  // (one reader of numbers may start later than another: "No.1424/.." and "DCM(Plg)No.1424/..")
+  const mine = (n: string): boolean => own.some((o) => o.endsWith(canonical(n)) || canonical(n).endsWith(o))
+  return cells.filter((c) => c.some(mine)).flat().filter((n) => !mine(n)).reduce((s, n) => s.replace(n, ' '), text)
+}
+
 function titleFor(found: Found[], target: Target): string | null {
   const own = found.filter((m) => m.target === target)
   const options = [...own.map((m) => m.row?.replace(STATUS_CELL, '')), target.label]
-  for (const option of options) {
+  for (const option of options.map((o) => o && withoutOthers(o, target))) {
     // (and without the footnote number that PDF text sticks to a year, "May 16, 20261"; "P/19402" is a number)
     const text = option?.replace(WEB_ADDRESS, '').replace(PAGE_FOOTER, '').replace(DATE_COLUMN, '').replace(/(?<=,\s?)((?:19|20)\d\d)\d{1,2}\b/g, '$1').replace(/\s+/g, ' ').trim()
     if (text && !SENTENCE.test(text)) return text.slice(0, MAX_TITLE)
@@ -87,43 +115,6 @@ function regulatorOf(label: string, key: string, fallback: string): string {
   if (/\bSEBI\b/.test(label)) return 'SEBI'
   if (/\bRBI\b|Reserve Bank/.test(label) || key.startsWith('rbi:')) return 'RBI'
   return key.startsWith('sebi:') || /SEBI|CIR\/|HO\//.test(label) ? 'SEBI' : fallback
-}
-
-// "HO/MIRSD/POD1/P/CIR/2023/158": department, year, serial
-const YEAR_SERIAL = /^ref:(.*?)\/((?:19|20)\d\d)\/0*(\d+)$/
-const FILE_NUMBER = /^ref:([a-z]*)(\d{1,2}\/\d{3,6}\/\d{1,4})$/
-const SERIAL_YEAR = /^ref:(.*?[a-z]\d*)\/?(\d+)\/((?:19|20)\d\d)$/ // "CFD/DIL1/CIR/238/2020"
-const SAME_DEPARTMENT = 0.5 // share of letter pairs: "ISD/ISD" and "ISD", "MD/DF3" and "IMD/DF3"
-const pairs = (path: string): Set<string> => {
-  const letters = path.replace(/[^a-z0-9]/g, '')
-  return new Set([...letters].slice(1).map((c, i) => letters[i] + c))
-}
-const similar = (a: Set<string>, b: Set<string>): boolean =>
-  (2 * [...a].filter((x) => b.has(x)).length) / (a.size + b.size) >= SAME_DEPARTMENT
-
-/** One number written two ways by different documents: extra or missing department parts, or typing slips. */
-function mergeByNumber(names: Names, targets: Target[]): void {
-  const serials = new Map<string, { key: string; department: Set<string>; pod?: string }[]>()
-  const files = new Map<string, { key: string; office: string }>()
-  for (const { key } of targets) {
-    const [, office, file] = FILE_NUMBER.exec(key) ?? []
-    if (file) {
-      // "CIR No.2/266/2000" is "MFD/CIR No.2/266/2000" with the office left out
-      const first = files.get(file)
-      if (first && (!first.office || !office)) names.join(first.key, key)
-      if (!first || !first.office) files.set(file, { key, office })
-    }
-    const [, path, year, serial] = YEAR_SERIAL.exec(key) ?? []
-    const [, before, number, after] = SERIAL_YEAR.exec(key) ?? []
-    if (!serial && !number) continue
-    const [written, id] = serial ? [path, `${year}/${serial}`] : [before, `${after}/${number}`]
-    const department = pairs(written)
-    const pod = /pod(\d)/.exec(written)?.[1] // "PoD-1" and "PoD-3" number their circulars separately
-    const seen = serials.get(id) ?? []
-    const same = seen.filter((o) => similar(o.department, department) && !(pod && o.pod && pod !== o.pod))
-    for (const other of same) names.join(other.key, key)
-    serials.set(id, [...seen, { key, department, pod }])
-  }
 }
 
 // what the words around a number must say for it to be a master circular's: "Master Circular No. X", "X (Master .."
@@ -152,8 +143,8 @@ function mergeByDate(names: Names, found: Found[]): void {
   for (const { target } of found.filter((m) => m.target.key.startsWith('name:') && MASTER.test(m.target.label))) {
     const [subject, date] = target.key.slice('name:'.length).split('|')
     let same = [...(dated.get(date) ?? [])]
-    // several masters on one day: only the one whose words name the same subject
-    if (same.length > 1) same = same.filter(([, words]) => words.includes(` ${subject} `))
+    // even when one number has that date, its words must name the same subject
+    same = same.filter(([, words]) => words.includes(` ${subject} `))
     if (same.length === 1) names.join(same[0][0], target.key)
   }
 }
@@ -179,7 +170,6 @@ export function identify(db: DatabaseSync, rows: TrackedRow[], found: Found[]): 
     const match = names.pageOf(t.key) ? undefined : onDate(rows, t.key)
     if (match) names.join(match.key, t.key)
   }
-  mergeByNumber(names, targets)
   mergeByDate(names, found)
 
   const insert = db.prepare(
@@ -202,15 +192,19 @@ export function identify(db: DatabaseSync, rows: TrackedRow[], found: Found[]): 
     const title = titles[0] ?? `circular ${key.replace(/^(?:ref|name):/, '').split('|')[0]}`
     const named = same.map((t) => (t.key.startsWith('name:') ? t.key.split('|')[1] : 'null')).find((d) => d !== 'null')
     // a circular known only by name has no date of its own: take the one written in the words that name it
-    const rows = found.filter((m) => m.row && same.includes(m.target)).map((m) => m.row!)
+    const refs = [...new Set(same.flatMap((t) => t.refs))]
+    // the date of a row is its first number's: a second one in the same cell gets none from it
+    const rows = found.filter((m) => m.row && same.includes(m.target)).map((m) => m.row!).filter((row) => {
+      const [first] = numbersIn(row)
+      return !first || !refs.length || bare(refs).includes(canonical(first))
+    })
     // the date column of its own row first, when the row gives just one date
     const written = [...rows.filter((r) => new Set(findDates(r).map((d) => d.iso)).size === 1),
       ...same.map((t) => stripAnchors(t.label)), title]
     // "CIR/P/2020/81 Relaxation from .. Circular dated October 10, 2017": that date belongs to another circular
-    const year = /\/(20\d\d)\//.exec(key)?.[1]
+    const year = /(20\d\d)\/\d+$/.exec(key)?.[1]
     const date = named ?? written.map((s) => findDates(s)[0]?.iso)
       .find((d) => d && (!year || d.startsWith(year))) ?? null
-    const refs = [...new Set(same.flatMap((t) => t.refs))]
     const fallback = found.find((m) => m.target === same[0])?.regulator ?? own.get(page ?? '')?.regulator ?? 'RBI'
     const regulator = regulatorOf(same.map((t) => t.label).join(' '), key, fallback)
     const url = same.find((t) => t.url)?.url ?? null

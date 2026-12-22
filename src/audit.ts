@@ -11,10 +11,11 @@ import { openDb } from './store.ts'
 
 interface Entry {
   id: number; key: string; title: string; date: string | null; refs: string; kind: string | null; tracked: number
-  text: string | null
+  text: string | null; url: string | null
 }
 interface Proof {
-  to_id: number; type: string; sentence: string; row: string | null; manner: string | null; source_id: number
+  to_id: number; type: string; sentence: string; row: string | null; manner: string | null; effective: string
+  source_id: number
 }
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october',
@@ -22,6 +23,7 @@ const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 
 const MIN_NUMBER = 8 // shorter than this, a reference could be anything
 const TITLE_SHOWN = 60 // a row may cut a long title short
 const KEPT = 0.9 // of the last good run's counts
+const TITLE_WORDS = 0.8 // of a title's words that its own text must hold
 const NUMBER_AT_START = 20 // how far into a title its own number may begin, as after "SEBI Circular "
 const WEB_ADDRESS = /https?:|www\./i
 const SENTENCE = /\b(?:shall|hereby|notwithstanding such|stands? (?:repealed|withdrawn|rescinded))\b/i
@@ -56,7 +58,7 @@ function twins(entries: Entry[]): string[] {
   const masters = entries.filter((e) => e.tracked && e.kind === 'master circular')
   for (const e of entries.filter((e) => !e.tracked)) {
     // "SEBI Circular <number>": the number at the head of a title is the entry's own
-    const [own] = findRefs(e.title)
+    const [own] = findRefs(e.title).sort((a, b) => e.title.indexOf(a) - e.title.indexOf(b) || b.length - a.length)
     const held = own && e.title.indexOf(own) < NUMBER_AT_START ? byNumber.get(canonical(own)) : undefined
     // (a row holding two numbers titles both entries, and each finds its own there)
     const both = findRefs(e.title).some((r) => numbers(e).includes(canonical(r)))
@@ -68,29 +70,12 @@ function twins(entries: Entry[]): string[] {
   return out
 }
 
-/** The digits of an entry's number, without years: two entries of one date sharing them are one circular. */
-function digits(e: Entry): string | null {
-  const own = e.key.startsWith('ref:') ? e.key.slice(4)
-    : e.title.split(/\b(?:dated|jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\b/i)[0]
-  const runs = (own.match(/\d+/g) ?? []).filter((r) => !/^(?:19|20)\d\d$/.test(r)).map(Number)
-  if (runs.length > 1 && runs.at(-1) === Number(e.date?.slice(2, 4))) runs.pop()
-  return runs.some((r) => r >= 100) && e.date ? `${e.date} ${runs.join('.')}` : null
-}
-
-function sameDigits(entries: Entry[]): string[] {
-  const seen = new Map<string, Entry>()
-  return entries.filter((e) => !e.tracked).flatMap((e) => {
-    const id = digits(e)
-    const first = id ? seen.get(id) : undefined
-    if (id && !first) seen.set(id, e)
-    return first ? [`one date and number, two entries: ${first.key} and ${e.key}`] : []
-  })
-}
-
 const flat = (s: string): string => stripAnchors(s).replace(/\s+/g, '')
 const PART = /\bto the extent\b|\bin part\b/i
 const WHOLE_ROW = /\sComplete\b/
-const YEAR_SERIAL = /(?:19|20)\d\d\/\d+$/
+// "nothing in this circular .. shall stand repealed" removes nothing
+const DENIED = /\bnothing\b[^.;]{0,160}\bshall (?:stand|be) (?:repealed|superseded|withdrawn|rescinded)/i
+const RELATIVE = /\b(?:day|week|month)s?\b/i // "30 days from the date of issue": a date worked out, not written
 
 /** Does this list row, or this sentence, speak of that entry? A row with numbers must have one of the entry's. */
 function names(entry: Entry, p: Proof, source: string): boolean {
@@ -114,7 +99,7 @@ function names(entry: Entry, p: Proof, source: string): boolean {
 /** Each link against the text it claims to quote and the entry it points at. */
 function links(db: DatabaseSync, byId: Map<number, Entry>): string[] {
   const out: string[] = []
-  const all = db.prepare('SELECT to_id, type, sentence, row, manner, source_id FROM links').all() as unknown as Proof[]
+  const all = db.prepare('SELECT to_id, type, sentence, row, manner, effective, source_id FROM links').all() as unknown as Proof[]
   const texts = new Map<number, string>()
   for (const p of all) {
     const [to, from] = [byId.get(p.to_id), byId.get(p.source_id)]
@@ -131,17 +116,39 @@ function links(db: DatabaseSync, byId: Map<number, Entry>): string[] {
     if ((repeal || p.row) && !names(to, p, from.text ?? '')) out.push(`link without words naming it: ${where}`)
     const inPart = PART.test(p.sentence) || /\bPartial/.test(p.row ?? '')
     if (repeal && inPart && !WHOLE_ROW.test(p.row ?? '')) out.push(`repealed whole on words that say part: ${where}`)
+    if (repeal && DENIED.test(p.sentence)) out.push(`repealed by words that deny it: ${where}`)
+    for (const e of JSON.parse(p.effective) as { on: string | null; when: string; sentence?: string }[]) {
+      const said = `${e.sentence ?? ''} ${p.sentence} ${p.row ?? ''}`
+      if (e.on && e.on !== from.date && !written(e.on).test(said) && !RELATIVE.test(e.when)) {
+        out.push(`effective date ${e.on} is not in the words quoted: ${where}`)
+      }
+    }
   }
   return out
 }
 
-/** A date must be the one its own rows give, and one that somebody wrote; one entry has one serial number. */
+/** What is stored of a circular read here must be what its own page says. */
+function asRead(e: Entry): string[] {
+  const out: string[] = []
+  const id = e.key.split(':')[1]
+  if (!new RegExp(`(?:Id=|_)${id}(?!\\d)`).test(e.url ?? '')) out.push(`official link is not its own: ${e.key}`)
+  const text = stripAnchors(e.text ?? '')
+  if (!text.trim()) return out
+  if (!written(e.date!).test(text)) out.push(`date is not in its own text: ${e.key} ${e.date}`)
+  const body = squash(text)
+  const words = e.title.split(/\s+/).map(squash).filter((w) => w.length > 2)
+  if (words.filter((w) => body.includes(w)).length < words.length * TITLE_WORDS) out.push(`title is not its own: ${e.key}`)
+  return out
+}
+
+/** A date must be the one its own rows give, and one that somebody wrote; one entry holds one number. */
 function facts(db: DatabaseSync, entries: Entry[], byId: Map<number, Entry>): string[] {
   const out: string[] = []
   const rows = db.prepare('SELECT sentence, row, source_id FROM links WHERE to_id = ? OR (from_id = ? AND source_id != ?)')
   for (const e of entries) {
-    const serials = (JSON.parse(e.refs) as string[]).flatMap((r) => YEAR_SERIAL.exec(canonical(r))?.[0] ?? [])
-    if (!e.tracked && new Set(serials).size > 1) out.push(`two numbers in one entry: ${e.key}: ${serials.join(', ')}`)
+    // (an RBI notification carries two numbers: "RBI/2026-27/1" and its department's)
+    const held = (JSON.parse(e.refs) as string[]).filter((r) => !/^RBI/i.test(r)).map((r) => canonical(r.split('|')[0]))
+    if (new Set(held).size > 1) out.push(`two numbers in one entry: ${e.key}: ${[...new Set(held)].join(', ')}`)
     if (e.tracked || !e.date) continue
     const around = rows.all(e.id, e.id, e.id) as { sentence: string; row: string | null; source_id: number }[]
     const own = [e.title, ...around.flatMap((l) => l.row ?? [])]
@@ -184,7 +191,7 @@ export function remember(db: DatabaseSync): void {
 export function audit(db: DatabaseSync): string[] {
   const entries = db.prepare('SELECT * FROM circulars').all() as unknown as Entry[]
   const byId = new Map(entries.map((e) => [e.id, e]))
-  const out = [...shrunk(db), ...twins(entries), ...sameDigits(entries)]
+  const out = [...shrunk(db), ...twins(entries), ...entries.filter((e) => e.tracked).flatMap(asRead)]
   for (const e of entries.filter((e) => e.tracked && e.text)) {
     const lost: string[] = []
     const doc = { key: e.key, title: e.title, date: e.date!, kind: e.kind, text: e.text! }

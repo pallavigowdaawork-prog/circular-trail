@@ -27,7 +27,7 @@ const SEBI_REF = new RegExp([
   // a file number: "IMD/CIR No.8/132968/08", "MFD/CIR/21/25467/2002"
   String.raw`(?<![\w/])(?:${SEBI})?[A-Z]{2,6}\s?\/\s?(?:CIR|Cir)(?:\s?No)?\.?\s?\/?\s?\d{1,2}\s?\/\s?\d{4,6}`
     + String.raw`\s?\/\s?(?:20)?\d\d(?!\d)`,
-  String.raw`(?<![A-Za-z])(?:${SEBI})?(?:[A-Z]{2,8}\/)?(?:H\s?O|CIR|Cir)(?:\s?\/|\s[Nn][Oo]\.?\s?)`
+  String.raw`(?<![A-Za-z])(?:${SEBI})?(?:[A-Z]{2,8}\s?\/\s?)?(?:H\s?O|CIR|Cir)(?:\s?\/|\s[Nn][Oo]\.?\s?)`
     + String.raw`[\w()\-./ ]{2,90}?\/\s?${YEAR}\d{0,10}${AFTER_YEAR}`,
   // the word "CIR" left out: "MRD/DP/22/2010"
   String.raw`(?<![\w/])(?:MRD|MIRSD|ISD|IMD|CFD|SMD|DNPD|CDMRD)(?:\/[A-Za-z][\w-]{0,14}){1,3}\/\d{1,3}\/(?:19|20)\d\d(?!\d)`,

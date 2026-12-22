@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { feed } from '../src/feed.ts'
+import { htmlToText } from '../src/html.ts'
 import { getTrail, listCirculars, lookupCircular, recentChanges } from '../src/queries.ts'
 import { openDb, rebuildLinks, saveCircular } from '../src/store.ts'
 import type { SourceCircular } from '../src/sources.ts'
@@ -184,5 +185,65 @@ test('two circulars read here stay two, even with one title and date', () => {
 test('a search finds a number however it is punctuated', () => {
   const db = openDb(':memory:')
   saveCircular(db, { ...circular(1, 'Demat', '2010-07-29', 'Text.'), refs: ['CIR/MRD/DP/22/2010'] })
-  assert.equal(listCirculars(db, { q: 'MRD/DP/22/2010' }).total, 1)
+  for (const q of ['MRD/DP/22/2010', 'CIR-MRD-DP-22-2010']) assert.equal(listCirculars(db, { q }).total, 1, q)
+  assert.equal(lookupCircular(db, 'CIR-MRD-DP-22-2010').match?.key, 'rbi:1')
+})
+
+test('a master circular named by its short name and date is the one read here', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Master Circular for Credit Rating Agencies (CRAs)', '2025-07-11', 'Text.'))
+  saveCircular(db, circular(2, 'Change', '2026-01-01', 'Clause 29 of Master Circular of CRAs dated July 11, 2025, stands modified as below:'))
+  rebuildLinks(db)
+  assert.deepEqual(keys(db, "SELECT c.key FROM links l JOIN circulars c ON c.id = l.to_id WHERE l.type = 'amends'"), ['rbi:1'])
+})
+
+test('a second number in a row takes neither the date nor the number of the first', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Master', '2026-06-03', 'The circulars listed in the Appendix stand repealed.\n'
+    + 'Appendix List of circulars S. No. Date Circular No. Subject\n'
+    + '1. December 13, 2024 SEBI/HO/AFD/PoD/CIR/2024/175 SEBI/HO/AFD/PoD/CIR/2024/2 Pro-rata rights of investors\n'))
+  rebuildLinks(db)
+  const rows = db.prepare('SELECT date, title FROM circulars WHERE tracked = 0 ORDER BY key').all()
+  assert.deepEqual(rows.map((r) => r.date), ['2024-12-13', null])
+  assert.ok(rows.every((r) => !/2024\/175.*2024\/2 |2024\/2 .*2024\/175/.test(`${r.title} `)), JSON.stringify(rows))
+})
+
+test('feed descriptions stay text in a reader, without control characters; odd HTML is survived quickly', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Old', '2026-01-01', 'Text.'))
+  saveCircular(db, circular(2, 'New', '2026-02-01', `This circular \u0001 repeals <img> ${a(1, 'Old')}.`))
+  rebuildLinks(db)
+  const out = feed(db, 'http://localhost')
+  assert.ok(out.includes('&#38;#60;img') && !out.includes('\u0001'), out)
+  assert.equal(htmlToText('a &#x110000; b'), 'a &#x110000; b')
+  const started = Date.now()
+  for (const tag of ['<a href="x">', '<a ', '<script>']) htmlToText(tag.repeat(60_000))
+  assert.ok(Date.now() - started < 3000, `${Date.now() - started} ms`)
+})
+
+test('a title keeps the numbers its subject speaks of', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Master', '2026-06-03', 'The circulars listed in the Appendix stand repealed.\n'
+    + 'Appendix List of circulars S. No. Date Circular No. Subject\n'
+    + '1. May 19, 2022 SEBI/HO/CFD/SSEP/CIR/P/2022/66 Addendum to SEBI/HO/CFD/DIL2/CIR/P/2020/13 on rights issues\n'))
+  rebuildLinks(db)
+  const titles = keys(db, 'SELECT title AS key FROM circulars WHERE key LIKE \'ref:%2022/66\'')
+  assert.match(String(titles[0]), /Addendum to SEBI\/HO\/CFD\/DIL2\/CIR\/P\/2020\/13/)
+})
+
+test('serials 2, 12, 22 and 32 of one year are four circulars', () => {
+  const db = openDb(':memory:')
+  const text = [2, 12, 22, 32].map((n) => `This circular modifies the circular CFD/DIL1/CIR/${n}/2020 dated May 5, 2020.`)
+  saveCircular(db, circular(1, 'Notice', '2026-01-01', text.join('\n')))
+  rebuildLinks(db)
+  assert.equal(keys(db, 'SELECT key FROM circulars WHERE tracked = 0').length, 4)
+})
+
+test('one master circular on a date is not a circular of another subject cited by that date', () => {
+  const db = openDb(':memory:')
+  const says = ['SEBI Master Circular No. SEBI/HO/MIRSD/PoD1/P/CIR/2024/37 dated May 07, 2024 for RTAs was a compilation.',
+    'The provisions have been incorporated here, which supersedes the Master Circular for AIFs dated May 07, 2024.']
+  says.forEach((text, i) => saveCircular(db, circular(i + 1, `Notice ${i}`, '2026-01-01', text)))
+  rebuildLinks(db)
+  assert.equal(keys(db, 'SELECT key FROM circulars WHERE tracked = 0').length, 2)
 })

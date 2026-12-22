@@ -4,7 +4,7 @@ const NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'o
 // A footnote number stuck to a year ("December 30, 20245") is read as the year plus noise.
 const YEAR = '((?:19|20)\\d{2})\\d{0,2}\\b'
 const DATE_FORMS: [RegExp, [number, number, number]][] = [ // regex, indexes of day, month, year groups
-  [new RegExp(`\\b${MONTH}\\.?\\s*(\\d{1,2})(?:st|nd|rd|th)?,?\\s+${YEAR}`, 'gi'), [2, 1, 3]],
+  [new RegExp(`\\b${MONTH}\\.?\\s*(\\d{1,2})(?:st|nd|rd|th)?(?:,\\s*|\\s+)${YEAR}`, 'gi'), [2, 1, 3]],
   [new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(?:day\\s+)?(?:of\\s+)?${MONTH}\\.?,?\\s+${YEAR}`, 'gi'), [1, 2, 3]],
   // the same separator twice and nothing glued on: "10.01.07/2006-07" is a file number, not a date
   [/(?<![\w./-])(\d{1,2})([./-])(\d{1,2})\2((?:19|20)\d{2})(?![\d]|[/-]\d)/g, [1, 3, 4]],
