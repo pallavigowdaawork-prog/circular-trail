@@ -2,7 +2,7 @@
 
 Follows RBI and SEBI circulars and shows how each one changes earlier ones, with the sentence that says so. This is not legal advice: statuses and links are "according to the circulars tracked here", were extracted by rules (nothing was checked by a human), and can be wrong or incomplete. Check the quoted sentence and the official source.
 
-> **Status, 22 Dec 2026: early version, work in progress.** In the last check of 60 random circulars, done by an AI agent against the official texts, 1 status was wrong and 1 misleading; some of the causes are fixed since, and it has not been checked again. Some repealed circulars still show "no repeal found", because a repeal list was missed or a number is written in an unusual way.
+> **Status, 22 Dec 2026: early version, work in progress.** In the last independent check of 60 random circulars, done by an AI agent against the official texts, 1 status was wrong and 1 misleading. Causes of missed repeals have been fixed since, and no independent check has been run on the result. Some repealed circulars may still show "no repeal found".
 
 ## Run it
 
