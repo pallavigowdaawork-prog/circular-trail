@@ -31,4 +31,4 @@ export function canonical(ref: string): string {
 }
 
 /** A number as someone types it, "CIR-MRD-DP-22-2010" too. */
-export const typed = (s: string): string => canonical(/^[^\s/]+-[^\s/]+-[^\s/]+$/.test(s) ? s.replace(/-/g, '/') : s)
+export const typed = (s: string): string => canonical(!/[\s/]/.test(s) && s.split('-').length > 2 ? s.replace(/-/g, '/') : s)

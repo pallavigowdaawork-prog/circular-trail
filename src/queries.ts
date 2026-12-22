@@ -82,7 +82,8 @@ export function listCirculars(db: DatabaseSync, query: ListQuery): { total: numb
   const text = words.map(() => `(title LIKE ? ESCAPE '\\' OR refs LIKE ? ESCAPE '\\' OR plain(text) LIKE ? ESCAPE '\\')`)
   args.push(...words.flatMap((word) => Array<string>(3).fill(like(word))))
   // a number finds its circular however it is punctuated: "MRD/DP/22/2010" and "CIR/MRD/DP/22/2010"
-  const number = /^\S+[/-]\S*\d/.test(query.q?.trim() ?? '') ? typed(query.q!.trim()) : ''
+  const afterSeparator = words[0]?.slice(1).replace(/^[^/-]+/, '') ?? ''
+  const number = /\d/.test(afterSeparator) ? typed(query.q!.trim()) : ''
   db.function('numbered', (refs) => Number(!!number && (JSON.parse(String(refs)) as string[])
     .some((r) => canonical(r.split('|')[0]) === number)))
   if (words.length) where.push(`((${text.join(' AND ')}) OR numbered(refs))`)

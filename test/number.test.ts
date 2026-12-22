@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { findRefs } from '../src/extract.ts'
 import { findDates } from '../src/dates.ts'
-import { canonical } from '../src/number.ts'
+import { canonical, typed } from '../src/number.ts'
 
 test('one number, however it is written, has one spelling', () => {
   const same = [
@@ -42,4 +42,11 @@ test('different serials, departments or years stay different', () => {
 test('a Roman PoD number and a number written serial first are read', () => {
   assert.equal(canonical('SEBI/HO/AFD/PoD-I/P/CIR/2023/098'), canonical('AFD/PoD1/2023/98'))
   assert.equal(canonical('CFD/DIL1/CIR/238/2020'), canonical('SEBI/HO/CFD/DIL1/CIR/P/2020/238'))
+})
+
+test('a number typed with dashes is read, and a long awkward one costs nothing', () => {
+  assert.equal(typed('CIR-MRD-DP-22-2010'), canonical('CIR/MRD/DP/22/2010'))
+  const started = performance.now()
+  typed('!-'.repeat(100_000))
+  assert.ok(performance.now() - started < 1000)
 })
