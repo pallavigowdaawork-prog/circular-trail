@@ -35,10 +35,11 @@ function parseLine(marked: string, index: number): Line {
 const PAGE_HEADING = new RegExp(String.raw`\s(?=(?:APPENDIX|ANNEXURE|SCHEDULE)\b`
   + String.raw`|(?:Appendix|Annexure|Annex)(?:[ -]?[\dIVX]+)?\s?[:–-]\s?List of\b)`)
 const WRAPPED = /\b(?:nos?|sr)\.?\s*$/i
+const NUMBER_NEXT = /^(?:\d|(?:SEBI|CIR|HO)\s?\/)/
 function joinWrapped(raw: string[]): string[] {
   const out: string[] = []
   for (const line of raw) {
-    if (out.length && WRAPPED.test(out.at(-1)!) && /^\d/.test(line)) out[out.length - 1] += `\n${line}`
+    if (out.length && WRAPPED.test(out.at(-1)!) && NUMBER_NEXT.test(line)) out[out.length - 1] += `\n${line}`
     else out.push(line)
   }
   return out
