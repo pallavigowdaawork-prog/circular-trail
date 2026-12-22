@@ -43,6 +43,14 @@ function cutOff(text: string, sentence: string): boolean {
   return !!name && text.length - text.lastIndexOf(name) < name.length + SHORT_TAIL
 }
 
+/** The numbers after "which supersedes", and the one just before "stands withdrawn". */
+function reportedRemovals(text: string, named: Named[]): Named[] {
+  const by = WHICH_REMOVES.exec(text)
+  const stands = STANDS_REMOVED.exec(text)
+  const last = stands && named.filter((n) => n.end <= stands.index).sort((a, b) => a.end - b.end).at(-1)
+  return [...(by ? named.filter((n) => n.start > by.index) : []), ...(last ? [last] : [])]
+}
+
 /** What each row of the list says, given how clear the list is and what the sentence does to it. */
 function fromList(list: List, type: LinkType, sentence: string, effective: Effective[]): Mention[] {
   return list.rows.map((row) => {
@@ -61,6 +69,8 @@ function fromList(list: List, type: LinkType, sentence: string, effective: Effec
 
 // A master circular repeats repeals made by earlier circulars, so these are not its own act. They still must not
 // read as "no repeal found": what they name is only possibly affected.
+const WHICH_REMOVES = /\bwhich\s+(?:supersedes|rescinds|repeals)\b/i
+const STANDS_REMOVED = /\bstands\s+(?:withdrawn|rescinded|repealed|superseded)\b/i
 const REPEATED_REMOVAL = /\bshall\s+stand\s+(?:repealed|rescinded|withdrawn|superseded)\b/i
 const ANNEX_HEADING = /^(?:annex(?:ure)?|appendix)\b/i
 const FOOTNOTE = /^\d{1,3}\s?[A-Z]/
@@ -188,6 +198,11 @@ export function extractLinks(doc: Doc, known: { key: string; title: string }[], 
       const manner = `said to be ${past.toLowerCase()} earlier`
       const list = listRows(lines, s.line, s.text, self)
       restated.push(...fromList(list, 'unclear', s.text, []).map((m) => ({ ...m, manner })))
+    }
+    // a footnote's "which supersedes X" or "X stands withdrawn" reports a removal: say so, but not as fact
+    if (s.history && !s.quoted) {
+      restated.push(...reportedRemovals(s.text, found[i].filter((n) => !n.alias))
+        .map((n): Mention => ({ type: 'unclear', target: n.target, sentence: s.text, effective: [] })))
     }
     if ((s.quoted || s.history) && REPEATED_REMOVAL.test(s.text)) {
       restated.push(...found[i].filter((n) => !n.alias)

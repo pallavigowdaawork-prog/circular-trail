@@ -3,7 +3,7 @@ import type { Effective } from './extract.ts'
 import { formatDate, recentChanges } from './queries.ts'
 
 // XML cannot hold most control characters at all, so they are dropped
-const xml = (s: string): string => s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+const xml = (s: string): string => s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '')
   .replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`)
 const VERB: Record<string, string> = {
   repeals: 'repeals', supersedes: 'supersedes', amends: 'amends', unclear: 'may repeal or replace (unclear)',

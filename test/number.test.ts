@@ -50,3 +50,11 @@ test('a number typed with dashes is read, and a long awkward one costs nothing',
   typed('!-'.repeat(100_000))
   assert.ok(performance.now() - started < 1000)
 })
+
+test('Roman after a hyphen, a "Cir No -" label and a serial stuck to its department are one spelling', () => {
+  assert.equal(canonical('SEBI/HO/IMD/IMD-I DOF2/P/CIR/2021/550'), canonical('IMD/IMD-1 DOF2/2021/550'))
+  assert.equal(canonical('Cir No - MFD/CIR.No 23/066/2003'), canonical('MFD/CIR No. 23/066/2003'))
+  assert.equal(canonical('SEBI/HO/IMD/IMD-I/DOF1/P/CIR/2021/693'), canonical('SEBI/HO/IMD/IMD-I DOF1/P/CIR/2021/693'))
+  assert.equal(canonical('CIR/MRD/DP31/2014'), canonical('CIR/MRD/DP/31/2014'))
+  assert.notEqual(canonical('SEBI/HO/IMD/DF2/OW/P/2016/1'), canonical('SEBI/HO/IMD/DF2/P/2016/1'))
+})

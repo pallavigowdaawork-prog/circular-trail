@@ -211,10 +211,10 @@ test('a second number in a row takes neither the date nor the number of the firs
 test('feed descriptions stay text in a reader, without control characters; odd HTML is survived quickly', () => {
   const db = openDb(':memory:')
   saveCircular(db, circular(1, 'Old', '2026-01-01', 'Text.'))
-  saveCircular(db, circular(2, 'New', '2026-02-01', `This circular \u0001 repeals <img> ${a(1, 'Old')}.`))
+  saveCircular(db, circular(2, 'New', '2026-02-01', `This circular \u0001\ufffe\uffff repeals <img> ${a(1, 'Old')}.`))
   rebuildLinks(db)
   const out = feed(db, 'http://localhost')
-  assert.ok(out.includes('&#38;#60;img') && !out.includes('\u0001'), out)
+  assert.ok(out.includes('&#38;#60;img') && !/[\u0001\ufffe\uffff]/.test(out), out)
   assert.equal(htmlToText('a &#x110000; b'), 'a &#x110000; b')
   const started = Date.now()
   for (const tag of ['<a href="x">', '<a ', '<script>']) htmlToText(tag.repeat(60_000))
@@ -246,4 +246,43 @@ test('one master circular on a date is not a circular of another subject cited b
   says.forEach((text, i) => saveCircular(db, circular(i + 1, `Notice ${i}`, '2026-01-01', text)))
   rebuildLinks(db)
   assert.equal(keys(db, 'SELECT key FROM circulars WHERE tracked = 0').length, 2)
+})
+
+/** Circulars read here, then one that repeals what `cited` names; answers the key of what was repealed. */
+function repealedBy(cited: string, ...read: [string, string][]): unknown[] {
+  const db = openDb(':memory:')
+  read.forEach(([title, kind], i) => saveCircular(db, { ...circular(i + 1, title, '2025-05-05', 'Text.'), kind }))
+  saveCircular(db, circular(9, 'Repeal', '2026-01-01', `The ${cited} dated May 5, 2025 stands repealed.`))
+  rebuildLinks(db)
+  return keys(db, "SELECT c.key FROM links l JOIN circulars c ON c.id = l.to_id WHERE l.type = 'repeals'")
+}
+
+test('a title and date is not joined to a circular read here on weak likeness', () => {
+  const apart = (cited: string, ...read: [string, string][]) => {
+    const to = repealedBy(cited, ...read)
+    assert.ok(to.length === 1 && String(to[0]).startsWith('name:'), `${cited}: ${to}`)
+  }
+  // a few shared words, one shared word, two candidates, and no subject with no master circular
+  apart('Master Circular on Reporting of Derivative Portfolio Holdings',
+    ['Reporting of Commodity Derivative Positions', 'master circular'])
+  apart('Master Circular on Surveillance', ['Master Circular on Surveillance of Securities Market', 'master circular'])
+  apart('Master Circular on Reporting for Portfolio Managers and Advisers', ['Portfolio Managers Reporting', 'master circular'],
+    ['Reporting by Portfolio Managers', 'master circular'])
+  apart('Master Circular', ['Exposure Norms', 'notification'])
+  assert.deepEqual(repealedBy('Master Circular', ['Exposure Norms', 'master circular']), ['rbi:1'])
+})
+
+test('a title and date joins a number only when one master circular of that subject has the date', () => {
+  const stubs = (...says: string[]) => {
+    const db = openDb(':memory:')
+    const all = [...says, 'This circular supersedes the Master Circular for Brokers dated May 5, 2025.']
+    all.forEach((text, i) => saveCircular(db, circular(i + 1, `Notice ${i}`, '2026-01-01', text)))
+    rebuildLinks(db)
+    return keys(db, 'SELECT key FROM circulars WHERE tracked = 0').length
+  }
+  const master = (n: number, word = 'Master Circular') =>
+    `SEBI ${word} No. SEBI/HO/MIRSD/PoD1/P/CIR/2025/${n} dated May 05, 2025 for brokers was a compilation.`
+  assert.equal(stubs(master(1)), 1)
+  assert.equal(stubs(master(1), master(2)), 3)
+  assert.equal(stubs(master(1, 'Circular')), 2)
 })

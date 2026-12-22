@@ -152,6 +152,18 @@ export const LISTS: Example[] = [
   { name: 'two numbers in one row are two circulars', expect: ['repeals ref:afdpod2023/96 -', 'repeals ref:afdpod2024/27 -'],
     text: 'The circulars listed in the Appendix stand repealed.\nAppendix List of circulars S. No. Date Circular No. Subject\n'
       + '1. April 26, 2024 SEBI/HO/AFD/PoD/CIR/2024/027 SEBI/HO/AFD/PoD/CIR/2023/96 Restrictions on encumbrance\n' },
+  { name: '"Complete" outside a status column changes nothing', expect: ['amends 201 -'],
+    text: 'The circulars listed in the Appendix shall stand rescinded to the extent they relate to brokers.\n'
+      + `Appendix LIST OF CIRCULARS S. No. Circular No. Subject\n1. ${L(201, 'CIR/MIRSD/1/2011')} Settlement to be Complete\n` },
+  { name: 'the status is the last status word of the row', expect: ['amends 202 -'],
+    text: 'The circulars listed in the Appendix shall stand rescinded to the extent they relate to brokers.\n'
+      + 'Appendix LIST OF CIRCULARS S. No. Circular No. Subject Rescission Status\n'
+      + `1. ${L(202, 'CIR/MIRSD/2/2011')} A Complete record of trades Partially rescinded to the extent of brokers\n` },
+  { name: 'a footnote that reports a removal', expect: ['unclear ref:mrd2025/18 -', 'unclear ref:mrd2025/37 -'],
+    text: '27Inserted with CIR/MRD/2025/93 dated June 26, 2025 which supersedes the Circular no. CIR/MRD/2025/18 dated '
+      + 'February 14, 2025 and Circular no.\nCIR/MRD/2025/37 dated March 21, 2025\n' },
+  { name: 'a footnote that says a circular stands withdrawn', expect: ['unclear ref:mrd2022/151 -'],
+    text: '12 Following the amendment, the circular CIR/MRD/2022/151 dated November 07, 2022 stands withdrawn.\n' },
   { name: 'a "Rescission Status" column says which rows went whole', expect: ['repeals 201 -', 'amends 202 -'],
     text: 'The circulars listed in the Appendix shall stand rescinded to the extent they relate to brokers.\n'
       + `Appendix LIST OF CIRCULARS S. No. Circular No. Subject Rescission Status\n1. ${L(201, 'CIR/MIRSD/1/2011')} One Complete\n`
