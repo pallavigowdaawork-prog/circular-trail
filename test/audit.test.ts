@@ -8,7 +8,7 @@ const page = (id: number) => `https://www.rbi.org.in/scripts/NotificationUser.as
 function database() {
   const db = openDb(':memory:')
   saveCircular(db, { regulator: 'RBI', url: page(1), title: 'Repeal Directions', date: '2026-12-10', kind: 'notification',
-    refs: ['DOR.No.1/01.01.001/2026-27'], text: 'The circulars listed below stand repealed.\n1. DOR.No.5/01.01.001/2020-21 '
+    refs: ['DOR.No.1/01.01.001/2026-27'], text: 'Repeal Directions, December 10, 2026\nThe circulars listed below stand repealed.\n1. DOR.No.5/01.01.001/2020-21 '
       + 'dated June 1, 2020\n2. DOR.No.6/01.01.001/2020-21 dated June 2, 2020\n' })
   rebuildLinks(db)
   return db
@@ -64,4 +64,20 @@ test('an empty database, lost links, a part turned whole and a cut number each f
   const part = database()
   part.exec("UPDATE links SET sentence = 'They stand repealed to the extent they concern banks.'")
   assert.match(audit(part).join(), /repealed whole on words that say part/)
+})
+
+test('a changed date, title or link, two numbers in one entry and an invented effective date each fail', () => {
+  const found = (sql: string) => {
+    const db = database()
+    db.exec(sql)
+    return audit(db).join('\n')
+  }
+  assert.match(found("UPDATE circulars SET date = '2025-01-01' WHERE tracked = 1"), /date is not in its own text/)
+  assert.match(found("UPDATE circulars SET title = 'Something quite different' WHERE tracked = 1"), /title is not its own/)
+  assert.match(found("UPDATE circulars SET url = 'https://www.rbi.org.in/x?Id=2' WHERE tracked = 1"), /link is not its own/)
+  for (const refs of ['["DP/2010/2","DP/2010/12"]', '["DP/2/2010","DP/12/2010"]', '["AFD/2024/37","MIRSD/2024/37"]']) {
+    assert.match(found(`UPDATE circulars SET refs = '${refs}' WHERE tracked = 0`), /two numbers in one entry/, refs)
+  }
+  assert.match(found(`UPDATE links SET effective = '[{"on":"2027-03-05","when":"March 5, 2027"}]'`), /effective date 2027-03-05/)
+  assert.match(found("UPDATE links SET sentence = 'Nothing in this circular shall stand repealed.'"), /words that deny it/)
 })

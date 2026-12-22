@@ -2,7 +2,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Effective } from './extract.ts'
 import { formatDate, recentChanges } from './queries.ts'
 
-const xml = (s: string): string => s.replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`)
+// XML cannot hold most control characters at all, so they are dropped
+const xml = (s: string): string => s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+  .replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`)
 const VERB: Record<string, string> = {
   repeals: 'repeals', supersedes: 'supersedes', amends: 'amends', unclear: 'may repeal or replace (unclear)',
 }
@@ -14,12 +16,13 @@ export function feed(db: DatabaseSync, origin: string): string {
   const items = recentChanges(db).map((l) => {
     const id = `${l.statedIn.key}:${l.type}:${l.from.key}>${l.to.key}` // stable: not built from row numbers
     const quote = `“${l.sentence}”${l.row ? ` Row: “${l.row}”` : ''} ${describe(l.effective)}`.trim()
+    // readers show a description as HTML, so it is escaped once for HTML and once for XML
     return `<item>
 <title>${xml(`${l.from.title} ${l.manner ?? VERB[l.type] ?? l.type} ${l.to.title}`)}</title>
 <link>${xml(`${origin}/c/${encodeURIComponent(l.statedIn.key)}`)}</link>
 <guid isPermaLink="false">${xml(`circular-trail:${id}`)}</guid>
 <pubDate>${new Date(`${l.statedIn.date}T00:00:00Z`).toUTCString()}</pubDate>
-<description>${xml(quote)}</description>
+<description>${xml(xml(quote))}</description>
 </item>`
   })
   return `<?xml version="1.0" encoding="UTF-8"?>

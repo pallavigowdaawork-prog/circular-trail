@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { IMMEDIATE, SEVERAL_DATES } from './decide.ts'
 import { titleKey, type Effective } from './extract.ts'
-import { canonical } from './number.ts'
+import { canonical, typed } from './number.ts'
 import { stripAnchors } from './html.ts'
 import type { CircularRow, LinkRow, Status } from './store.ts'
 
@@ -82,7 +82,8 @@ export function listCirculars(db: DatabaseSync, query: ListQuery): { total: numb
   const text = words.map(() => `(title LIKE ? ESCAPE '\\' OR refs LIKE ? ESCAPE '\\' OR plain(text) LIKE ? ESCAPE '\\')`)
   args.push(...words.flatMap((word) => Array<string>(3).fill(like(word))))
   // a number finds its circular however it is punctuated: "MRD/DP/22/2010" and "CIR/MRD/DP/22/2010"
-  const number = query.q?.includes('/') && /\d/.test(query.q) ? canonical(query.q) : ''
+  const afterSeparator = words[0]?.slice(1).replace(/^[^/-]+/, '') ?? ''
+  const number = /\d/.test(afterSeparator) ? typed(query.q!.trim()) : ''
   db.function('numbered', (refs) => Number(!!number && (JSON.parse(String(refs)) as string[])
     .some((r) => canonical(r.split('|')[0]) === number)))
   if (words.length) where.push(`((${text.join(' AND ')}) OR numbered(refs))`)
@@ -109,7 +110,7 @@ export function lookupCircular(db: DatabaseSync, input: string): Lookup {
   const text = input.trim()
   if (!text) return { match: null, candidates: [] }
   const all = (db.prepare(`SELECT ${COLUMNS} FROM circulars`).all() as Record<string, unknown>[]).map(toRow)
-  const wanted = canonical(text)
+  const wanted = typed(text)
   const refsOf = (c: CircularRow) => c.refs.map((r) => canonical(r.split('|')[0]))
   const asKey = text.replace(/^(rbi|sebi)-/i, '$1:').toLowerCase()
   const keys = /^\d+$/.test(text) ? [`rbi:${text}`, `sebi:${text}`] : [asKey]

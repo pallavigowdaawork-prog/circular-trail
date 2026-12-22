@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { findRefs } from '../src/extract.ts'
 import { findDates } from '../src/dates.ts'
-import { canonical } from '../src/number.ts'
+import { canonical, typed } from '../src/number.ts'
 
 test('one number, however it is written, has one spelling', () => {
   const same = [
@@ -11,7 +11,7 @@ test('one number, however it is written, has one spelling', () => {
     ['SEBI/IMD/CIR No. 8/132968/08', 'IMD/CIR8/132968/2008'],
     ['SEBI/HO/DDHS/P/CIR/2025/00000 00073', 'SEBI/HO/DDHS/P/CIR/2025/73'],
   ]
-  for (const n of same.flat().concat('DOR.No.5/01.01.001/2020-21')) assert.equal(canonical(canonical(n)), canonical(n), n)
+  for (const n of same.flat().concat('DOR.No.5/01.01.001/2020-21', 'No.1424/10.27.00/2016-16')) assert.equal(canonical(canonical(n)), canonical(n), n)
   for (const spellings of same) assert.equal(new Set(spellings.map(canonical)).size, 1, spellings.join(' | '))
 })
 
@@ -27,4 +27,26 @@ test('a number is found whole, with broken words and every ending', () => {
 
 test('a date with no space after the month is read', () => {
   assert.equal(findDates('dated November18, 2024')[0]?.iso, '2024-11-18')
+  assert.equal(findDates('dated August 09,2024')[0]?.iso, '2024-08-09')
+})
+
+test('different serials, departments or years stay different', () => {
+  const apart = [
+    ['CFD/DIL1/CIR/2/2020', 'CFD/DIL1/CIR/12/2020', 'CFD/DIL1/CIR/22/2020', 'CFD/DIL1/CIR/32/2020'],
+    ['CIR/MRD/P/2017/20', 'CIR/MRD/P/2017', 'CIR/MRD/P/2018/20'],
+    ['MRD/DP/2/2010', 'MRD/DP/22/2010', 'MRD/DP/22/2011', 'MIRSD/DP/22/2010'],
+  ]
+  for (const numbers of apart) assert.equal(new Set(numbers.map(canonical)).size, numbers.length, numbers.join(' | '))
+})
+
+test('a Roman PoD number and a number written serial first are read', () => {
+  assert.equal(canonical('SEBI/HO/AFD/PoD-I/P/CIR/2023/098'), canonical('AFD/PoD1/2023/98'))
+  assert.equal(canonical('CFD/DIL1/CIR/238/2020'), canonical('SEBI/HO/CFD/DIL1/CIR/P/2020/238'))
+})
+
+test('a number typed with dashes is read, and a long awkward one costs nothing', () => {
+  assert.equal(typed('CIR-MRD-DP-22-2010'), canonical('CIR/MRD/DP/22/2010'))
+  const started = performance.now()
+  typed('!-'.repeat(100_000))
+  assert.ok(performance.now() - started < 1000)
 })
