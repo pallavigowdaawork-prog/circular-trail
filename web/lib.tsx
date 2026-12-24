@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import type { CircularRow } from '../src/store.ts'
+import type { CircularRow, Status } from '../src/store.ts'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 export const PAGE = 25
@@ -27,9 +27,11 @@ export function Link({ to, children, className }: { to: string; children: ReactN
 /** There is no such circular, which is not the same as the server being down. */
 export class Missing extends Error {
   candidates: { key: string; title: string }[]
-  constructor(message: string, candidates: { key: string; title: string }[] = []) {
+  several: boolean // the address fits more than one circular, which is not "no such page"
+  constructor(message: string, candidates: { key: string; title: string }[] = [], several = false) {
     super(message)
     this.candidates = candidates
+    this.several = several
   }
 }
 
@@ -38,7 +40,7 @@ async function api<T>(path: string): Promise<T> {
   if (res.ok) return res.json() as Promise<T>
   const body = (await res.json().catch(() => null)) as ({ error?: string } & Partial<Missing>) | null
   const message = body?.error ?? `${path}: HTTP ${res.status}`
-  if (res.status === 404 || res.status === 400) throw new Missing(message, body?.candidates ?? [])
+  if (res.status === 404 || res.status === 400) throw new Missing(message, body?.candidates ?? [], body?.several)
   throw new Error(message)
 }
 
@@ -64,10 +66,10 @@ export function useApi<T>(path: string | null): { data: T | null; error: Error |
   return state.path === path ? { ...state, retry } : { data: null, error: null, retry }
 }
 
-export function NotFound({ message, candidates = [] }: Partial<Missing>) {
+export function NotFound({ message, candidates = [], several }: Partial<Missing>) {
   return (
     <div className="note" role="alert">
-      <h1>No such page</h1>
+      <h1>{several ? 'Which circular?' : 'No such page'}</h1>
       <p>{message}.</p>
       {candidates.length > 0 && (
         <ul>
@@ -89,7 +91,7 @@ export function Failure({ error, retry }: { error: Error; retry: () => void }) {
   useEffect(() => {
     document.title = `${error instanceof Missing ? 'Not found' : 'Error'} - circular-trail`
   }, [error])
-  if (error instanceof Missing) return <NotFound message={error.message} candidates={error.candidates} />
+  if (error instanceof Missing) return <NotFound message={error.message} candidates={error.candidates} several={error.several} />
   return (
     <div className="note" role="alert">
       <p>The page could not be loaded: {error.message}</p>
@@ -97,5 +99,23 @@ export function Failure({ error, retry }: { error: Error; retry: () => void }) {
         Check that <code>npm start</code> is still running, then <button onClick={retry}>try again</button>.
       </p>
     </div>
+  )
+}
+
+/** Why "no repeal found" is not certain, with the official page of each list that could not be read. */
+export function Unsure({ status }: { status: Status }) {
+  return (
+    <span className="small unsure">
+      {status.unsure?.note}
+      {status.unsure?.lists.map(
+        (l) =>
+          l.url && (
+            <a key={l.url} href={l.url} target="_blank" rel="noreferrer">
+              {' '}
+              {l.title}
+            </a>
+          ),
+      )}
+    </span>
   )
 }

@@ -286,3 +286,39 @@ test('a title and date joins a number only when one master circular of that subj
   assert.equal(stubs(master(1), master(2)), 3)
   assert.equal(stubs(master(1, 'Circular')), 2)
 })
+
+test('a number that two circulars read here both carry needs its date to say which', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Alpha Directions', '2025-04-01', 'Alpha.', ['RBI/2025-26/133', 'No.G-5/08.07.18/2025-26']))
+  saveCircular(db, circular(2, 'Beta Directions', '2025-12-05', 'Beta.', ['RBI/2025-26/133', 'MPD.BC.401/07.01.279/2025-26']))
+  saveCircular(db, circular(3, 'Repeal', '2026-01-10', 'Circular RBI/2025-26/133 stands withdrawn.'))
+  const states = () => listCirculars(db, {}).items.map((c) => `${c.title}: ${c.status!.state}`).sort()
+  rebuildLinks(db)
+  assert.deepEqual(states(), ['Alpha Directions: no repeal found', 'Beta Directions: no repeal found', 'Repeal: no repeal found'])
+  saveCircular(db, circular(3, 'Repeal', '2026-01-10', 'Circular RBI/2025-26/133 dated April 1, 2025 stands withdrawn.'))
+  rebuildLinks(db)
+  assert.deepEqual(states(), ['Alpha Directions: repealed', 'Beta Directions: no repeal found', 'Repeal: no repeal found'])
+})
+
+test('a number finds its own circular first, named only or not, and says what else is named', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Cites DOR.No.7/01.01.001/2020-21', '2026-12-10', 'Banks shall follow CIR/MIRSD/14/2011.'))
+  const add = db.prepare("INSERT INTO circulars (regulator, key, title, refs, tracked) VALUES ('RBI',?,?,?,0)")
+  add.run('ref:mirsd2011/14', 'CIR/MIRSD/14/2011', '["CIR/MIRSD/14/2011"]')
+  add.run('name:other', 'A note about CIR/MIRSD/14/2011', '[]')
+  const found = listCirculars(db, { q: 'CIR/MIRSD/14/2011' })
+  assert.equal(found.items[0].key, 'ref:mirsd2011/14')
+  assert.equal(found.total, 2)
+  assert.equal(found.namedOnly, 1)
+})
+
+test('a number two circulars carry is a choice between them, not a missing page', () => {
+  const db = openDb(':memory:')
+  const number = 'RBI/2026-27/27'
+  saveCircular(db, circular(1, 'Alpha', '2026-12-10', 'Text.', [number]))
+  saveCircular(db, circular(2, 'Beta', '2026-12-10', 'Text.', [number]))
+  const found = lookupCircular(db, number)
+  assert.equal(found.match, null)
+  assert.equal(found.several, true)
+  assert.equal(found.candidates.length, 2)
+})

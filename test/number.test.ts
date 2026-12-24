@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { findRefs } from '../src/extract.ts'
 import { findDates } from '../src/dates.ts'
-import { canonical, typed } from '../src/number.ts'
+import { canonical, typed, sameNumber } from '../src/number.ts'
 
 test('one number, however it is written, has one spelling', () => {
   const same = [
@@ -57,4 +57,14 @@ test('Roman after a hyphen, a "Cir No -" label and a serial stuck to its departm
   assert.equal(canonical('SEBI/HO/IMD/IMD-I/DOF1/P/CIR/2021/693'), canonical('SEBI/HO/IMD/IMD-I DOF1/P/CIR/2021/693'))
   assert.equal(canonical('CIR/MRD/DP31/2014'), canonical('CIR/MRD/DP/31/2014'))
   assert.notEqual(canonical('SEBI/HO/IMD/DF2/OW/P/2016/1'), canonical('SEBI/HO/IMD/DF2/P/2016/1'))
+})
+
+test('two spellings inside one document are one number only when serial, file number and year agree', () => {
+  const same = (a: string, b: string) => sameNumber(canonical(a), canonical(b))
+  assert.ok(same('DBR.BP.BC.No.25/08.12.014/2014-15', 'DBOD.BP.BC.No.25/08.12.014/2014-15'))
+  assert.ok(same('DNBR.PD.008/03.10.119/2016-17', 'PD.008/03.10.119/2016-17'))
+  assert.ok(same('UBD.No.3/12.05.001/2014-15', 'UBD.No.3/12.05.001/2014'))
+  assert.ok(!same('DBOD.BC.No.37/04.02.01/2006-07', 'DBOD.BC.No.36/04.02.01/2006-07'))
+  assert.ok(!same('DBOD.BC.No.37/04.02.01/2006-07', 'DBOD.BC.No.37/04.02.01/2007-08'))
+  assert.ok(!same('DBOD.BC.No.37/04.02.01/2006-07', 'DBOD.BC.No.37/04.02.02/2006-07'))
 })

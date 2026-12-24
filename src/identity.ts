@@ -5,7 +5,7 @@ import { findDates } from './dates.ts'
 import { STATUS_CELL } from './lists.ts'
 import { findRefs, nameKey, refKey, titleKey, type Mention, type Target } from './extract.ts'
 import { stripAnchors } from './html.ts'
-import { canonical } from './number.ts'
+import { canonical, sameNumber } from './number.ts'
 
 export interface TrackedRow {
   id: number; key: string; regulator: string; title: string; date: string; refs: string; kind: string | null
@@ -41,6 +41,9 @@ function onDate(rows: TrackedRow[], key: string): TrackedRow | undefined {
       return shared >= MIN_SUBJECT_WORDS && shared >= Math.min(wanted.size, title.size) * SUBJECT_OVERLAP
     })
   }
+  // PDF text breaks words and sticks a footnote digit on: "Surveil lance of Securities Market1"
+  const packed = (s: string) => s.toLowerCase().replace(/[^a-z]/g, '')
+  if (!same.length) same = rows.filter((r) => r.date === date && packed(r.title).endsWith(packed(subject)))
   return same.length === 1 ? same[0] : undefined
 }
 
@@ -100,8 +103,19 @@ function withoutOthers(text: string, target: Target): string {
   return cells.filter((c) => c.some(mine)).flat().filter((n) => !mine(n)).reduce((s, n) => s.replace(n, ' '), text)
 }
 
-function titleFor(found: Found[], target: Target): string | null {
-  const own = found.filter((m) => m.target === target)
+/** List rows that hold several linked circulars: what such a row says beside the link is not one circular's. */
+function crowded(found: Found[]): Set<string> {
+  const first = new Map<string, string>()
+  const out = new Set<string>()
+  for (const { row, target } of found.filter((m) => m.row && isLink(m.target.key))) {
+    if (first.has(row!) && first.get(row!) !== target.key) out.add(row!)
+    first.set(row!, target.key)
+  }
+  return out
+}
+
+function titleFor(found: Found[], target: Target, shared: Set<string>): string | null {
+  const own = found.filter((m) => m.target === target && !shared.has(m.row!))
   const options = [...own.map((m) => m.row?.replace(STATUS_CELL, '')), target.label]
   for (const option of options.map((o) => o && withoutOthers(o, target))) {
     // (and without the footnote number that PDF text sticks to a year, "May 16, 20261"; "P/19402" is a number)
@@ -149,22 +163,56 @@ function mergeByDate(names: Names, found: Found[]): void {
   }
 }
 
+/**
+ * A regulator's list can link one circular's number to another's page. Where a page not read here is given two
+ * numbers, the list row's own number stands and its link goes.
+ */
+function unlinkOthers(found: Found[], targets: Target[], tracked: Map<string, number>): void {
+  const rows = new Set(found.filter((m) => m.row).map((m) => m.target))
+  const number = (t: Target) => bare(t.refs).find((n) => !/^rbi\d/.test(n))
+  const said = new Map<string, string>() // link -> the number running text gives it, else the first row
+  for (const t of [...targets.filter((t) => !rows.has(t)), ...targets.filter((t) => rows.has(t))]) {
+    const n = number(t)
+    if (!isLink(t.key) || tracked.has(t.key) || !n) continue
+    const first = said.get(t.key) ?? n
+    said.set(t.key, first)
+    if (n !== first && !sameNumber(n, first)) Object.assign(t, { key: `ref:${n}`, url: undefined })
+  }
+}
+
 /** Creates the rows for circulars we do not hold, and answers which row any target means. */
 export function identify(db: DatabaseSync, rows: TrackedRow[], found: Found[]): (t: Target) => number {
   const names = new Names()
   const tracked = new Map<string, number>()
   const own = new Map(rows.map((r) => [r.key, r]))
+  const held = rows.flatMap((r) => [...new Set((JSON.parse(r.refs) as string[]).map((n) => matching(refKey(n, r.date))))])
+  // a number two tracked circulars carry says which of them in no citation
+  const reused = new Set(held.filter((n, i) => held.indexOf(n) !== i))
   for (const r of rows) {
     names.claim(r.key, r.key)
     tracked.set(r.key, Number(r.id))
-    for (const ref of JSON.parse(r.refs) as string[]) names.join(r.key, matching(refKey(ref, r.date)))
+    for (const ref of JSON.parse(r.refs) as string[]) {
+      const number = matching(refKey(ref, r.date))
+      if (!reused.has(number)) names.join(r.key, number)
+    }
     names.join(r.key, nameKey(r.title, r.date))
   }
   const targets = found.flatMap((m) => [m.target, ...(m.newer ? [m.newer] : [])])
+  // a reused number with a date beside it means the one holder of that date
+  for (const t of targets.filter((t) => t.key.startsWith('ref:'))) {
+    const numbers = [t.key.slice('ref:'.length), ...t.refs].map(matching)
+    if (!numbers.every((n) => reused.has(n))) continue
+    const date = findDates(t.label)[0]?.iso
+    const holders = rows.filter((r) => r.date === date
+      && (JSON.parse(r.refs) as string[]).some((ref) => numbers.includes(matching(refKey(ref, r.date)))))
+    if (holders.length === 1) t.key = holders[0].key
+  }
+  unlinkOthers(found, targets, tracked)
   for (const t of targets) if (isLink(t.key)) names.claim(t.key, names.pageOf(t.key) ?? t.key)
   for (const t of targets) {
-    for (const ref of t.refs) names.join(t.key, matching(ref))
-    if (t.key.startsWith('ref:')) names.join(t.key, matching(t.key.slice('ref:'.length)))
+    for (const ref of t.refs) if (!reused.has(matching(ref))) names.join(t.key, matching(ref))
+    const number = t.key.startsWith('ref:') ? matching(t.key.slice('ref:'.length)) : undefined
+    if (number && !reused.has(number)) names.join(t.key, number)
   }
   for (const t of targets.filter((t) => t.key.startsWith('name:'))) {
     const match = names.pageOf(t.key) ? undefined : onDate(rows, t.key)
@@ -180,21 +228,23 @@ export function identify(db: DatabaseSync, rows: TrackedRow[], found: Found[]): 
     groups.set(root, [...(groups.get(root) ?? []), t])
   }
   const ids = new Map<string, number>()
+  const shared = crowded(found)
+  const made: { id: number; refs: string[]; date: string }[] = []
   for (const [root, same] of groups) {
     const page = names.pageOf(root)
-    const held = page ? tracked.get(page) : undefined
-    if (held) {
-      ids.set(root, held)
+    const read = page ? tracked.get(page) : undefined
+    if (read) {
+      ids.set(root, read)
       continue
     }
     const key = page ?? same.find((t) => t.key.startsWith('ref:'))?.key ?? same[0].key
-    const titles = same.map((t) => titleFor(found, t)).filter((t): t is string => !!t)
+    const titles = same.map((t) => titleFor(found, t, shared)).filter((t): t is string => !!t)
     const title = titles[0] ?? `circular ${key.replace(/^(?:ref|name):/, '').split('|')[0]}`
     const named = same.map((t) => (t.key.startsWith('name:') ? t.key.split('|')[1] : 'null')).find((d) => d !== 'null')
     // a circular known only by name has no date of its own: take the one written in the words that name it
     const refs = [...new Set(same.flatMap((t) => t.refs))]
     // the date of a row is its first number's: a second one in the same cell gets none from it
-    const rows = found.filter((m) => m.row && same.includes(m.target)).map((m) => m.row!).filter((row) => {
+    const rows = found.filter((m) => m.row && !shared.has(m.row) && same.includes(m.target)).map((m) => m.row!).filter((row) => {
       const [first] = numbersIn(row)
       return !first || !refs.length || bare(refs).includes(canonical(first))
     })
@@ -208,8 +258,17 @@ export function identify(db: DatabaseSync, rows: TrackedRow[], found: Found[]): 
     const fallback = found.find((m) => m.target === same[0])?.regulator ?? own.get(page ?? '')?.regulator ?? 'RBI'
     const regulator = regulatorOf(same.map((t) => t.label).join(' '), key, fallback)
     const url = same.find((t) => t.url)?.url ?? null
+    // two pages or spellings with one number and one date are one circular
+    const numbers = refs.map((r) => canonical(r.split('|')[0]))
+    const twin = date ? made.find((m) => m.date === date && m.refs.some((r) => numbers.includes(r) && !/^rbi\d/.test(r)))
+      : undefined
+    if (twin) {
+      ids.set(root, twin.id)
+      continue
+    }
     const row = insert.run(regulator, key, title, date, url, JSON.stringify(refs))
     ids.set(root, Number(row.lastInsertRowid))
+    if (date) made.push({ id: Number(row.lastInsertRowid), refs: numbers, date })
   }
   return (t) => ids.get(names.find(t.key))!
 }

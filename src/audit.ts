@@ -4,14 +4,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { extractLinks, findRefs } from './extract.ts'
 import { findDates } from './dates.ts'
-import { stripAnchors } from './html.ts'
-import { canonical } from './number.ts'
+import { OCR_MARK, stripAnchors } from './html.ts'
+import { canonical, sameNumber } from './number.ts'
 import { saysNothing } from './queries.ts'
 import { openDb } from './store.ts'
 
 interface Entry {
   id: number; key: string; title: string; date: string | null; refs: string; kind: string | null; tracked: number
-  text: string | null; url: string | null
+  text: string | null; url: string | null; unread_list: number
 }
 interface Proof {
   to_id: number; type: string; sentence: string; row: string | null; manner: string | null; effective: string
@@ -27,13 +27,16 @@ const TITLE_WORDS = 0.8 // of a title's words that its own text must hold
 const NUMBER_AT_START = 20 // how far into a title its own number may begin, as after "SEBI Circular "
 const WEB_ADDRESS = /https?:|www\./i
 const SENTENCE = /\b(?:shall|hereby|notwithstanding such|stands? (?:repealed|withdrawn|rescinded))\b/i
+// circulars spoken of together, each of which the source must then name somewhere
+const TOGETHER = /\b(?:above[- ]?mentioned|aforesaid|aforementioned) circulars\b/i
+const POINTER = /\b(?:mentioned|listed|referred(?: to)?) (?:in|at) para(?:graph)? \d+ of this\b/gi // names no part
 const SHORT_NAME = /\b(?:the|said|these|this|instant) (?:[\w-]+ )?(?:circular|directions?|guidelines|regulations?)\b/i
 const NEGATIVE = /\bnothing\b|\bno (?:repeal|change)/i
 
 const squash = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 /** An A.P. (DIR Series) number restarts every year, so it takes the date with it. */
 const numbers = (e: Entry): string[] => (JSON.parse(e.refs) as string[])
-  .map((r) => canonical(r.split('|')[0]) + (/^a\.?p/i.test(r) ? r.split('|')[1] ?? e.date : ''))
+  .map((r) => canonical(r.split('|')[0]) + (/^a\.?\s?p/i.test(r) ? r.split('|')[1] ?? e.date : ''))
   .filter((n) => n.length >= MIN_NUMBER)
 
 /** The ways a date is written, each standing alone: not a part of "10.01.07/2006-07". */
@@ -48,9 +51,14 @@ function written(iso: string): RegExp {
 function twins(entries: Entry[]): string[] {
   const out: string[] = []
   const byNumber = new Map<string, Entry>()
+  // RBI prints one running number on two different notifications: then it is neither one's own
+  const tracked = entries.filter((e) => e.tracked).flatMap((e) => [...new Set(numbers(e))])
+  const reused = new Set(tracked.filter((n, i) => tracked.indexOf(n) !== i))
   for (const e of entries) {
-    for (const n of numbers(e)) {
+    for (const n of numbers(e).filter((n) => !reused.has(n))) {
       const first = byNumber.get(n)
+      // different dates: two circulars that carry one number, both kept
+      if (first?.date && e.date && first.date !== e.date) continue
       if (first && first.id !== e.id) out.push(`two entries for one number: ${first.key} and ${e.key}`)
       else byNumber.set(n, e)
     }
@@ -71,8 +79,20 @@ function twins(entries: Entry[]): string[] {
 }
 
 const flat = (s: string): string => stripAnchors(s).replace(/\s+/g, '')
-const PART = /\bto the extent\b|\bin part\b/i
+const PART = /\bto the extent\b|\bin part\b(?!\s+(?:[A-Z]|[IVX]+)\b)/i // not "in Part A"
+// (the table's status column, not a subject such as "Partial Two-Way Fungibility")
+const PART_CELL = /\bPartial(?:ly)?(?:\s+(?:rescinded|repealed|withdrawn|superseded)\b|\s*$)/i
+// faults in the regulator's own page or number, each read by hand: the audit cannot make these agree
+const KNOWN_SOURCE_ERRORS = [
+  'date is not in its own text: sebi:20002', // the page says 20 June 2011, the PDF 17 June
+  'two numbers in one entry: rbi:11819', // RBI's link prints the year as "2019-201"
+  'two numbers in one entry: rbi:10339', // department 04.09.01 in one place, 04.09.001 in another
+]
 const WHOLE_ROW = /\sComplete\b/
+// a row or sentence that says which paragraph, definition or class goes, so not the whole circular does
+const NAMES_PART = [/(?<!\bto )\bpara(?:graph)?s? ?(?:\d|\([a-z0-9]{1,4}\)|[IVX]+\b)/i,
+  /\brepealed for\b[^)]{0,30}\bonly\b/i, /\bin annex(?:ure)? to the circular\b/i, /\bprovision of para/i, /\bfollowing (?:paragraphs|clauses|provisions) (?:are|stand)\b/i, /\bdefinition of\b.{0,60}\bpara/i,
+  /\bonly for\b/i, /\( ?excluding\b/i, /^\W*with respect to\b[^.]*, this\b/i]
 // "nothing in this circular .. shall stand repealed" removes nothing
 const DENIED = /\bnothing\b[^.;]{0,160}\bshall (?:stand|be) (?:repealed|superseded|withdrawn|rescinded)/i
 const RELATIVE = /\b(?:day|week|month)s?\b/i // "30 days from the date of issue": a date worked out, not written
@@ -88,12 +108,14 @@ function names(entry: Entry, p: Proof, source: string): boolean {
   const packed = canonical(words.replace(/\s/g, ''))
   // a number that goes on where ours stops is another number, or ours was cut
   if (own.some((n) => packed.split(n).slice(1).some((after) => !/^\d/.test(after)))) return true
-  if (p.row && there.length && own.length) return there.some((w) => own.some((n) => n.startsWith(w)))
   // a link in the source, whose words the row quotes
   const id = /^(?:rbi|sebi):(\d+)$/.exec(entry.key)?.[1]
   const linked = id && [...source.matchAll(/\uE000([^\uE001]*)\uE001([^\uE002]*)\uE002/g)]
-    .some((m) => new RegExp(`(?:id=|_)${id}(?!\\d)`, 'i').test(m[1]) && flat(words).includes(flat(m[2])))
-  return dated || !!linked || (!p.row && (there.some((w) => own.includes(w)) || SHORT_NAME.test(words)))
+    .some((m) => new RegExp(`(?:id=|_)${id}(?!\\d)`, 'i').test(m[1])
+      && (TOGETHER.test(words) || flat(words).includes(flat(m[2]))))
+  if (linked) return true
+  if (p.row && there.length && own.length) return there.some((w) => own.some((n) => n.startsWith(w)))
+  return dated || (!p.row && (there.some((w) => own.includes(w)) || SHORT_NAME.test(words)))
 }
 
 /** Each link against the text it claims to quote and the entry it points at. */
@@ -114,8 +136,12 @@ function links(db: DatabaseSync, byId: Map<number, Entry>): string[] {
     if (p.row && p.type === 'refers to') out.push(`a list row that changes nothing: ${where}`)
     const repeal = p.type === 'repeals' || p.type === 'supersedes'
     if ((repeal || p.row) && !names(to, p, from.text ?? '')) out.push(`link without words naming it: ${where}`)
-    const inPart = PART.test(p.sentence) || /\bPartial/.test(p.row ?? '')
+    const scanned = flat((from.text ?? '').split('\n').filter((l) => l.startsWith(OCR_MARK)).join(''))
+    if (repeal && scanned.includes(flat(p.row ?? p.sentence))) out.push(`repealed on words read by OCR: ${where}`)
+    const inPart = PART.test(p.sentence) || PART_CELL.test(p.row ?? '')
     if (repeal && inPart && !WHOLE_ROW.test(p.row ?? '')) out.push(`repealed whole on words that say part: ${where}`)
+    const words = (p.row ?? p.sentence).replace(/\s+/g, ' ').replace(POINTER, '')
+    if (repeal && NAMES_PART.some((re) => re.test(words))) out.push(`repealed whole on words that name a part: ${where}`)
     if (repeal && DENIED.test(p.sentence)) out.push(`repealed by words that deny it: ${where}`)
     for (const e of JSON.parse(p.effective) as { on: string | null; when: string; sentence?: string }[]) {
       const said = `${e.sentence ?? ''} ${p.sentence} ${p.row ?? ''}`
@@ -136,7 +162,7 @@ function asRead(e: Entry): string[] {
   if (!text.trim()) return out
   if (!written(e.date!).test(text)) out.push(`date is not in its own text: ${e.key} ${e.date}`)
   const body = squash(text)
-  const words = e.title.split(/\s+/).map(squash).filter((w) => w.length > 2)
+  const words = e.title.split(/[\s/-]+/).map(squash).filter((w) => w.length > 2)
   if (words.filter((w) => body.includes(w)).length < words.length * TITLE_WORDS) out.push(`title is not its own: ${e.key}`)
   return out
 }
@@ -147,8 +173,13 @@ function facts(db: DatabaseSync, entries: Entry[], byId: Map<number, Entry>): st
   const rows = db.prepare('SELECT sentence, row, source_id FROM links WHERE to_id = ? OR (from_id = ? AND source_id != ?)')
   for (const e of entries) {
     // (an RBI notification carries two numbers: "RBI/2026-27/1" and its department's)
-    const held = (JSON.parse(e.refs) as string[]).filter((r) => !/^RBI/i.test(r)).map((r) => canonical(r.split('|')[0]))
-    if (new Set(held).size > 1) out.push(`two numbers in one entry: ${e.key}: ${[...new Set(held)].join(', ')}`)
+    // (an entry known by name already holds canonical numbers, and a second pass would cut a file number's "2007")
+    const held = (JSON.parse(e.refs) as string[]).filter((r) => !/^RBI/i.test(r))
+      .map((r) => (e.tracked ? canonical(r.split('|')[0]) : r.split('|')[0]))
+    // a page whose own name carries both numbers is one circular the regulator numbered twice
+    const titled = /^(?:rbi|sebi):/.test(e.key) ? findRefs(e.title).map((r) => canonical(r)) : []
+    const apart = held.filter((n, i) => !held.slice(0, i).some((o) => sameNumber(n, o)))
+    if (new Set(apart).size > 1 && !apart.every((n) => titled.includes(n))) out.push(`two numbers in one entry: ${e.key}: ${[...new Set(held)].join(', ')}`)
     if (e.tracked || !e.date) continue
     const around = rows.all(e.id, e.id, e.id) as { sentence: string; row: string | null; source_id: number }[]
     const own = [e.title, ...around.flatMap((l) => l.row ?? [])]
@@ -196,7 +227,8 @@ export function audit(db: DatabaseSync): string[] {
     const lost: string[] = []
     const doc = { key: e.key, title: e.title, date: e.date!, kind: e.kind, text: e.text! }
     extractLinks(doc, [], lost)
-    for (const s of lost) out.push(`a list was lost: ${e.key}: ${s.replace(/\s+/g, ' ').slice(0, 160)}`)
+    // a list that gave no row is allowed only where the circular says so
+    for (const s of e.unread_list ? [] : lost) out.push(`a list was lost: ${e.key}: ${s.replace(/\s+/g, ' ').slice(0, 160)}`)
   }
   for (const e of entries) {
     if (WEB_ADDRESS.test(e.title)) out.push(`title is a web address: ${e.key}`)
@@ -206,6 +238,7 @@ export function audit(db: DatabaseSync): string[] {
     }
   }
   return [...out, ...links(db, byId), ...facts(db, entries, byId)]
+    .filter((p) => !KNOWN_SOURCE_ERRORS.some((known) => p.startsWith(known)))
 }
 
 export function report(problems: string[]): void {

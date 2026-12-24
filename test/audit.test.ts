@@ -1,3 +1,4 @@
+import { getTrail, listCirculars } from '../src/queries.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { audit, remember } from '../src/audit.ts'
@@ -37,16 +38,18 @@ test('the audit fails on each statement the data has no right to make', () => {
     /link without words naming it: name:url/]) assert.match(found, expected)
 })
 
-test('a list that yields no row fails the audit; one that the text does not contain does not', () => {
+test('a list that yields no row marks its circular, and fails the audit where the mark is missing', () => {
   const says = 'The circulars listed in Schedule 1 stand repealed.\n'
-  for (const [text, failures] of [[`${says}Schedule 1\n${'Nothing that reads as a row. '.repeat(20)}`, 1],
-    [`${says}Contents: Schedule 1`, 0]] as const) {
-    const db = openDb(':memory:')
-    saveCircular(db, { regulator: 'RBI', url: page(1), title: 'Directions', date: '2026-12-10', kind: 'notification',
-      refs: [], text })
-    rebuildLinks(db)
-    assert.equal(audit(db).filter((p) => p.startsWith('a list was lost')).length, failures)
-  }
+  const db = openDb(':memory:')
+  saveCircular(db, { regulator: 'RBI', url: page(1), title: 'Directions', date: '2026-12-10', kind: 'notification',
+    refs: [], text: `${says}Schedule 1\n${'Nothing that reads as a row. '.repeat(20)}` })
+  rebuildLinks(db)
+  const lost = () => audit(db).filter((p) => p.startsWith('a list was lost')).length
+  assert.equal(db.prepare('SELECT unread_list n FROM circulars').get()!.n, 1)
+  assert.equal(lost(), 0)
+  assert.match(getTrail(db, 1)!.nothingSaid, /list it names/)
+  db.exec('UPDATE circulars SET unread_list = 0')
+  assert.equal(lost(), 1)
 })
 
 test('an empty database, lost links, a part turned whole and a cut number each fail', () => {
@@ -80,4 +83,39 @@ test('a changed date, title or link, two numbers in one entry and an invented ef
   }
   assert.match(found(`UPDATE links SET effective = '[{"on":"2027-03-05","when":"March 5, 2027"}]'`), /effective date 2027-03-05/)
   assert.match(found("UPDATE links SET sentence = 'Nothing in this circular shall stand repealed.'"), /words that deny it/)
+})
+
+test('a whole repeal on a row or a sentence that names only a part fails', () => {
+  for (const words of ['Paragraph 45.7.4', '[only first provision of paragraph 8.3.2.b]', '(excluding Paragraph 2)',
+    'Definition of FSWM UCBs in second para of circular', 'Repealed only for NBFC-Top, Upper and Middle Layer',
+    'With respect to stock brokers and RTAs, this circular shall supersede', 'Paragraph (iii) of circular',
+    'Paragraph II of circular', '(Repealed for UCBs only)', 'S.No. 5 on nomination in Annexure to the circular']) {
+    const db = database()
+    db.prepare("UPDATE links SET row = ? WHERE id = (SELECT MAX(id) FROM links)").run(words)
+    assert.match(audit(db).join(), /repealed whole on words that name a part/, words)
+  }
+})
+
+test('an older circular is not certainly unrepealed while a mass withdrawal is unread', () => {
+  const db = database()
+  saveCircular(db, { regulator: 'RBI', url: page(2), title: 'Consolidation – Withdrawal of circulars', date: '2026-11-28',
+    kind: 'notification', refs: [], text: 'The 9445 circulars listed in the Annex are hereby repealed.\n' })
+  saveCircular(db, { regulator: 'RBI', url: page(3), title: 'Older Directions', date: '2024-01-01', kind: 'notification',
+    refs: [], text: 'Banks shall keep records.\n' })
+  rebuildLinks(db)
+  const status = listCirculars(db, { q: 'Older Directions' }).items[0].status!
+  assert.equal(status.label, 'no repeal found, not certain')
+  assert.match(status.unsure!.note, /9,445 withdrawn circulars \(28 Nov 2026\) could not be read/)
+  assert.deepEqual(status.unsure!.lists.map((l) => l.url), [page(2)])
+})
+
+test('a list announced without a sentence that is read marks its circular', () => {
+  const db = openDb(':memory:')
+  const save = (n: number, title: string, text: string) => saveCircular(db, { regulator: 'RBI', url: page(n), title,
+    date: '2026-12-10', kind: 'notification', refs: [], text })
+  save(1, 'Disputes', 'This circular supersedes the circulars on the subject. For ease of reference, such circulars are listed below:\n')
+  save(2, 'Identifiers Directions, 2026', 'List of circulars superseded vide Identifiers Directions, 2026\n(1) FMRD No. 14\n')
+  save(3, 'Other Directions', 'Banks shall keep records.\n')
+  rebuildLinks(db)
+  assert.deepEqual(db.prepare('SELECT unread_list n FROM circulars ORDER BY id').all().map((r) => r.n), [1, 1, 0])
 })

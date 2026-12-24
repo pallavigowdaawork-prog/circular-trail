@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
-import { getTrail, listCirculars, lookupCircular } from './queries.ts'
+import { getTrail, listCirculars, lookupCircular, unheard } from './queries.ts'
 import { shorten } from './quote.ts'
 import type { LinkRow } from './store.ts'
 import { openDb } from './store.ts'
@@ -17,7 +17,7 @@ const fail = (message: string, more: object = {}) => ({ isError: true, ...reply(
 const MAX_TITLE = 200
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s)
 const summary = (c: ReturnType<typeof listCirculars>['items'][number]) => ({
-  key: c.key, title: c.title, regulator: c.regulator, date: c.date, refs: c.refs, status: c.status?.label,
+  key: c.key, title: c.title, regulator: c.regulator, date: c.date, refs: c.refs, status: c.status?.label, notCertain: c.status?.unsure,
   tracked: c.tracked, url: c.url,
 })
 
@@ -33,8 +33,9 @@ server.registerTool('search_circulars', {
   },
 }, ({ query, regulator, status, include_named, limit }) => {
   if (!query.trim()) return fail('query must not be blank')
-  const { total, items } = listCirculars(db, { q: query, regulator, status, named: include_named, limit })
-  return reply({ total, circulars: items.map(summary) })
+  const { total, items, namedOnly } = listCirculars(db, { q: query, regulator, status, named: include_named, limit })
+  const hint = namedOnly ? `${namedOnly} more match but are known only by name: set include_named` : undefined
+  return reply({ total, circulars: items.map(summary), hint, knownOnlyByNameOrUnread: unheard(db) })
 })
 
 type Trail = NonNullable<ReturnType<typeof getTrail>>
@@ -88,7 +89,9 @@ server.registerTool('get_trail', {
   const about = summary(trail.circular)
   return reply({
     circular: { ...about, title: cut(about.title, MAX_TITLE) },
-    textRead: trail.circular.hasText, nothingSaid: trail.changes.length ? undefined : trail.nothingSaid,
+    textRead: trail.circular.hasText, partlyReadByOcr: trail.circular.ocr || undefined,
+    namesAListThatCouldNotBeRead: trail.circular.unreadList || undefined,
+    knownOnlyByNameOrUnread: trail.unheard, nothingSaid: trail.changes.length ? undefined : trail.nothingSaid,
     ...page(trail, offset),
   })
 })
