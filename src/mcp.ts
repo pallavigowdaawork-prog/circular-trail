@@ -17,7 +17,7 @@ const fail = (message: string, more: object = {}) => ({ isError: true, ...reply(
 const MAX_TITLE = 200
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s)
 const summary = (c: ReturnType<typeof listCirculars>['items'][number]) => ({
-  key: c.key, title: c.title, regulator: c.regulator, date: c.date, refs: c.refs, status: c.status?.label,
+  key: c.key, title: c.title, regulator: c.regulator, date: c.date, refs: c.refs, status: c.status?.label, notCertain: c.status?.unsure,
   tracked: c.tracked, url: c.url,
 })
 
@@ -33,8 +33,9 @@ server.registerTool('search_circulars', {
   },
 }, ({ query, regulator, status, include_named, limit }) => {
   if (!query.trim()) return fail('query must not be blank')
-  const { total, items } = listCirculars(db, { q: query, regulator, status, named: include_named, limit })
-  return reply({ total, circulars: items.map(summary), knownOnlyByNameOrUnread: unheard(db) })
+  const { total, items, namedOnly } = listCirculars(db, { q: query, regulator, status, named: include_named, limit })
+  const hint = namedOnly ? `${namedOnly} more match but are known only by name: set include_named` : undefined
+  return reply({ total, circulars: items.map(summary), hint, knownOnlyByNameOrUnread: unheard(db) })
 })
 
 type Trail = NonNullable<ReturnType<typeof getTrail>>

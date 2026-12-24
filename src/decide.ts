@@ -26,12 +26,16 @@ interface Verb { kind: Kind; passive: boolean; start: number; end: number }
 const AUX = String.raw`(?:stands?|shall\s+stand|shall\s+be|is|are|has\s+been|have\s+been|being)`
   + String.raw`(?:\s+(?:hereby|now|being|also|fully|partially|partly|no\s+longer|not))*`
 const VERBS: [Kind, boolean, string][] = [
-  ['repeals', false, String.raw`\b(?:hereby\s+)?(?:repeals?|rescinds?|revokes?)\b`],
+  ['repeals', false, String.raw`\b(?:hereby\s+)?(?:repeals?|rescinds?|revokes?)\b|\b(?:decided\s+to|hereby)\s+withdraws?\b`],
   ['repeals', true, String.raw`\b${AUX}\s+(?:subsumed\s+in\s+these\s+\w+\s+and\s+)?`
     + String.raw`(?:repealed|rescinded|withdrawn|revoked|cancelled)\b`
     + String.raw`|\bcease[sd]?\s+to\s+be\s+(?:in\s+force|operative)\b`
     + String.raw`|\brescinded\s+vide\s+the\s+(?:instant|this)\b`],
   ['supersedes', false, String.raw`\b(?:supersedes?|superseding|replaces|shall\s+replace|in\s+supersession\s+of)\b`],
+  // "the list of circulars repealed .. is given in Appendix", "Annex 5 contains list of circulars repealed"
+  ['repeals', false, String.raw`\blist\s+of\s+(?:earlier\s+)?circulars\s+repealed\b(?=[^.]*\b(?:given|placed)\s+(?:in|at|as|below)\b[^.]{0,20}(?:appendix|annex|schedule|below))`
+    + String.raw`|\bcontains\s+(?:the\s+)?list\s+of\s+circulars\s+repealed\b`],
+  ['supersedes', false, String.raw`\blist\s+of\s+(?:earlier\s+)?circulars\s+superseded\b(?=[^.]*\b(?:given|placed)\s+(?:in|at|as|below)\b[^.]{0,20}(?:appendix|annex|schedule|below))`],
   ['supersedes', true, String.raw`\b${AUX}\s+super[sc]eded\b`],
   ['replaced', true, String.raw`\b${AUX}\s+(?:replaced|substituted)\b`],
   ['amends', false, String.raw`\b(?:amends?|modif(?:ies|y)|revises?)\b`
@@ -56,7 +60,13 @@ const DOUBT = [
   /\b(?:the|such|this|any|said)\s+(?:repeal|withdrawal|rescission|revocation|supersession)\s+of\b/i,
 ]
 // ("as applicable to agency banks": repealed for them, not for whoever else it binds)
-const PARTIAL = /\bas\s+applicable\s+to\b|\bto\s+(?:such|the)\s+(?:an\s+)?extent|\bin\s+part\b|\bpartial(?:ly)?\b|\bextent\s+\w+\s+relate/i
+const PARTIAL = /\bas\s+applicable\s+to\b|\bwith\s+respect\s+to\s+the\s+provisions\b|\babove[- ]?mentioned\s+provisions?\s+(?:stands?|shall|is|are)\b|\bto\s+(?:such|the)\s+(?:an\s+)?extent|\bin\s+part\b|\bpartial(?:ly)?\b|\bextent\s+\w+\s+relate/i
+// "With respect to stock brokers and RTAs, this circular shall supersede ..": for them only
+const SCOPED = /^\W*(?:with|in)\s+respect\s+(?:to|of)\b[^.]{0,200},\s*this\s+circular\b/i
+// "repealed except for an existing PA which has applied": repealed, but not for everyone
+const CARVE_OUT = /\bexcept\s+(?:only\s+)?(?:for|in\s+relation\s+to)\s+(?:an?\s+)?existing\b|\bsave\s+as\s+provided\s+herein\b/gi
+// the words of such a limit, quoted in the status
+const LIMIT = /\bas\s+applicable\s+to\s+([\w ]{1,40}?)(?=\s+(?:and|stands?|shall)\b|[,.;:]|$)/i
 const PART_OF_DOC = new RegExp(String.raw`\b(?:para(?:graph)?s?|clauses?|chapters?|sections?|annex(?:ure)?s?|tables?`
   + String.raw`|appendix|items?|sub-\w+|corresponding\s+provisions|(?:regulations?|rules?)\s+\d)`, 'i')
 const TEXT_CHANGE = /\bfor\s+the\s+(?:words?|figures?|letters?|expression)\b/i // "for the words X, Y shall be substituted"
@@ -87,16 +97,21 @@ const COMMENCE_AFTER = new RegExp(String.raw`(?:\bfrom|\bon|\bw\.e\.f\.?|\beffec
 const NOT_COMMENCE_AFTER = /\b(?:issued|dated|notified|published|made|vide|circular|letter)\s+(?:on\s+)?$/i
 const RELATIVE_DATE = new RegExp(String.raw`\b(\d+|[a-z]+(?:[- ]five)?)(?:\s*\((\d+)\))?\s+(day|week|month)s?`
   + String.raw`\s+(?:from|after)\s+(?:the\s+)?date\s+of\s+(?:issue|issuance|this\s+circular)`, 'i')
+// "with effect from close of business today" is the day of issue
+const TODAY = /\b(?:effect\s+)?(from\s+(?:the\s+)?(?:close\s+of\s+business\s+(?:hours\s+)?(?:of\s+)?)?today)\b/i
 const DATE_NOTE = /date of (?:their |its )?(?:publication|notification) in the (?:Official )?Gazette|date of issue/i
 const NUMBER_WORDS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12,
   fifteen: 15, thirty: 30, 'forty-five': 45, 'forty five': 45, sixty: 60, ninety: 90,
 }
 const COMMENCEMENT_WORDS = /\bcome[s]?\s+into\s+(?:force|effect|operation)\b|\bwith\s+(?:immediate\s+)?effect\b/i
+const APPLIES_WORDS = /\bshall\s+be\s+applicable\b/i // the weaker way of saying it
 const OWN = new RegExp(String.raw`\b(?:this|these|instant|aforesaid)\b[^.]{0,20}`
   + String.raw`\b(?:master circular|circular|directions?|guidelines|amendments?|regulations?)\b`
   + String.raw`|\bthe (?:above )?(?:amendment )?(?:directions|amendments|provisions)\b|^\s*(?:they|it)\b`, 'i')
 const MAX_COMMENCEMENT = 400
+const ONE_PART = /\b(?:para(?:graph)?|clause|chapter|section)s?\b\.?\s*(?:\d|[IVX]+\b)/i // a part that starts on its own day
+const WHOLE = /^[\d.\s()]*(?:this|these|the instant)\b/i
 
 const mask = (text: string, named: Named[]): string =>
   named.reduce((s, n) => s.slice(0, n.start) + NAMED_MASK.repeat(n.end - n.start) + s.slice(n.end), text)
@@ -122,6 +137,8 @@ export function readEffective(text: string, issued: string, wanted = 1, owns: Ow
   if (relative && count) {
     return [{ on: addToDate(issued, count, relative[3].toLowerCase() as 'day'), when: relative[0] }]
   }
+  const today = TODAY.exec(text)?.[1]
+  if (today) return [{ on: issued, when: today }]
   if (/\bimmediate(?:ly)?\b/i.test(text)) return [{ on: null, when: IMMEDIATE }]
   const note = text.match(DATE_NOTE)
   return note ? [{ on: null, when: note[0] }] : null
@@ -129,10 +146,20 @@ export function readEffective(text: string, issued: string, wanted = 1, owns: Ow
 
 /** What the circular says about its own start, if it says it exactly once (for links with no date of their own). */
 export function ownCommencement(sentences: { text: string }[], issued: string): Effective[] {
-  const found = sentences.filter((s) => s.text.length < MAX_COMMENCEMENT && COMMENCEMENT_WORDS.test(s.text)
-    && OWN.test(s.text.slice(0, s.text.search(COMMENCEMENT_WORDS) + 1)))
-  const read = found.length === 1 ? readEffective(mask(found[0].text, []), issued) : null
-  return read ? read.map((e) => ({ ...e, sentence: found[0].text })) : []
+  for (const words of [COMMENCEMENT_WORDS, APPLIES_WORDS]) {
+    const found = sentences.filter((s) => s.text.length < MAX_COMMENCEMENT && words.test(s.text)
+      && OWN.test(s.text.slice(0, s.text.search(words) + 1)))
+    // (one that only points elsewhere, "from the date of applicability", says nothing)
+    const said = found.flatMap((s) => {
+      const read = readEffective(mask(s.text, []), issued)
+      return read ? [read.map((e) => ({ ...e, sentence: s.text }))] : []
+    })
+    if (!said.length) continue
+    // "This circular shall .." outranks a day given for paragraph 15.20 alone; "the remaining provisions" does not
+    const whole = said.filter((e) => !ONE_PART.test(e[0].sentence.slice(0, e[0].sentence.search(words))))
+    return said.length === 1 ? said[0] : whole.length === 1 && WHOLE.test(whole[0][0].sentence) ? whole[0] : []
+  }
+  return []
 }
 
 function verbsIn(text: string): Verb[] {
@@ -198,15 +225,16 @@ export function decide(text: string, named: Named[], issued: string, fallback: E
     if (!verb.passive) targets.forEach((t) => objects.add(t))
     const isSubject = (n: Named) => !n.alias && n.end <= verb.start && n.end >= start
       && verb.start - n.end <= SUBJECT_REACH
-    if (!verb.passive && named.some(isSubject)) return
-    // "in partial modification of circular X, banks shall not ..": the "not" is the new instruction, not a doubt
+    // "in partial modification of X", "in supersession of X": what is named before is not the one doing it
     const modifying = /^in\s/i.test(plain.slice(verb.start, verb.end))
+    if (!verb.passive && !modifying && named.some(isSubject)) return
+    // "in partial modification of circular X, banks shall not ..": the "not" is the new instruction, not a doubt
     const clause = plain.slice(start, modifying ? verb.end : end)
-    const partial = PARTIAL.test(plain.slice(verb.passive ? start : verb.start, end))
+    const partial = SCOPED.test(plain) || clause.search(CARVE_OUT) >= 0 || PARTIAL.test(plain.slice(verb.passive ? start : verb.start, end))
       || (verb.kind === 'replaced' && TEXT_CHANGE.test(text))
     const newer = verb.kind !== 'replaced' ? undefined
       : named.find((n) => n.start >= verb.end && !n.alias && !targets.includes(n))
-    const doubtful = DOUBT.some((re) => re.test(clause))
+    const doubtful = DOUBT.some((re) => re.test(clause.replace(CARVE_OUT, ' ')))
     const about = plain.replace(NOT_OUR_LIST, ' ')
     const wantsList = !targets.length && LIST_CUE.test(about) && CIRCULAR_NOUN.test(about)
       && (verb.kind === 'repeals' || verb.kind === 'supersedes')
@@ -220,7 +248,9 @@ export function decide(text: string, named: Named[], issued: string, fallback: E
       const removes = type === 'repeals' || type === 'supersedes'
       if (part && removes) type = 'amends'
       if (doubtful) type = 'unclear'
-      const manner = part && removes && !doubtful ? `${removal(text.slice(verb.start, verb.end))} in part` : undefined
+      const limit = LIMIT.exec(text)?.[1]
+      const how = limit ? `as applicable to ${limit}` : 'in part'
+      const manner = part && removes && !doubtful ? `${removal(text.slice(verb.start, verb.end))} ${how}` : undefined
       return { type, targets: group, newer, wantsList, manner, effective: type === 'unclear' ? [] : dates }
     }
     const own = read ?? sentenceDates ?? fallback

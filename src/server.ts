@@ -49,10 +49,13 @@ createServer((req, res) => {
     if (detail) {
       const wanted = decode(detail[1])
       if (wanted === null) return json(res, 400, { error: 'That address is not written correctly' })
-      const { match, candidates } = lookupCircular(db, wanted)
+      const { match, candidates, several } = lookupCircular(db, wanted)
       const trail = match && getTrail(db, match.id)
       return trail ? json(res, 200, trail)
-        : json(res, 404, { error: `No circular matches "${wanted}" exactly`, candidates: candidates.map((c) => ({ key: c.key, title: c.title })) })
+        : json(res, 404, {
+          error: several ? `More than one circular answers to "${wanted}": choose one` : `No circular matches "${wanted}" exactly`,
+          several, candidates: candidates.map((c) => ({ key: c.key, title: c.title })),
+        })
     }
     if (pathname === '/feed.xml') return send(res, 200, 'application/rss+xml', feed(db, url.origin))
     const file = normalize(join(DIST, pathname))

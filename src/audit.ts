@@ -27,6 +27,9 @@ const TITLE_WORDS = 0.8 // of a title's words that its own text must hold
 const NUMBER_AT_START = 20 // how far into a title its own number may begin, as after "SEBI Circular "
 const WEB_ADDRESS = /https?:|www\./i
 const SENTENCE = /\b(?:shall|hereby|notwithstanding such|stands? (?:repealed|withdrawn|rescinded))\b/i
+// circulars spoken of together, each of which the source must then name somewhere
+const TOGETHER = /\b(?:above[- ]?mentioned|aforesaid|aforementioned) circulars\b/i
+const POINTER = /\b(?:mentioned|listed|referred(?: to)?) (?:in|at) para(?:graph)? \d+ of this\b/gi // names no part
 const SHORT_NAME = /\b(?:the|said|these|this|instant) (?:[\w-]+ )?(?:circular|directions?|guidelines|regulations?)\b/i
 const NEGATIVE = /\bnothing\b|\bno (?:repeal|change)/i
 
@@ -76,7 +79,7 @@ function twins(entries: Entry[]): string[] {
 }
 
 const flat = (s: string): string => stripAnchors(s).replace(/\s+/g, '')
-const PART = /\bto the extent\b|\bin part\b/i
+const PART = /\bto the extent\b|\bin part\b(?!\s+(?:[A-Z]|[IVX]+)\b)/i // not "in Part A"
 // (the table's status column, not a subject such as "Partial Two-Way Fungibility")
 const PART_CELL = /\bPartial(?:ly)?(?:\s+(?:rescinded|repealed|withdrawn|superseded)\b|\s*$)/i
 // faults in the regulator's own page or number, each read by hand: the audit cannot make these agree
@@ -86,6 +89,10 @@ const KNOWN_SOURCE_ERRORS = [
   'two numbers in one entry: rbi:10339', // department 04.09.01 in one place, 04.09.001 in another
 ]
 const WHOLE_ROW = /\sComplete\b/
+// a row or sentence that says which paragraph, definition or class goes, so not the whole circular does
+const NAMES_PART = [/(?<!\bto )\bpara(?:graph)?s? ?(?:\d|\([a-z0-9]{1,4}\)|[IVX]+\b)/i,
+  /\brepealed for\b[^)]{0,30}\bonly\b/i, /\bin annex(?:ure)? to the circular\b/i, /\bprovision of para/i, /\bdefinition of\b.{0,60}\bpara/i,
+  /\bonly for\b/i, /\( ?excluding\b/i, /^\W*with respect to\b[^.]*, this\b/i]
 // "nothing in this circular .. shall stand repealed" removes nothing
 const DENIED = /\bnothing\b[^.;]{0,160}\bshall (?:stand|be) (?:repealed|superseded|withdrawn|rescinded)/i
 const RELATIVE = /\b(?:day|week|month)s?\b/i // "30 days from the date of issue": a date worked out, not written
@@ -104,7 +111,8 @@ function names(entry: Entry, p: Proof, source: string): boolean {
   // a link in the source, whose words the row quotes
   const id = /^(?:rbi|sebi):(\d+)$/.exec(entry.key)?.[1]
   const linked = id && [...source.matchAll(/\uE000([^\uE001]*)\uE001([^\uE002]*)\uE002/g)]
-    .some((m) => new RegExp(`(?:id=|_)${id}(?!\\d)`, 'i').test(m[1]) && flat(words).includes(flat(m[2])))
+    .some((m) => new RegExp(`(?:id=|_)${id}(?!\\d)`, 'i').test(m[1])
+      && (TOGETHER.test(words) || flat(words).includes(flat(m[2]))))
   if (linked) return true
   if (p.row && there.length && own.length) return there.some((w) => own.some((n) => n.startsWith(w)))
   return dated || (!p.row && (there.some((w) => own.includes(w)) || SHORT_NAME.test(words)))
@@ -132,6 +140,8 @@ function links(db: DatabaseSync, byId: Map<number, Entry>): string[] {
     if (repeal && scanned.includes(flat(p.row ?? p.sentence))) out.push(`repealed on words read by OCR: ${where}`)
     const inPart = PART.test(p.sentence) || PART_CELL.test(p.row ?? '')
     if (repeal && inPart && !WHOLE_ROW.test(p.row ?? '')) out.push(`repealed whole on words that say part: ${where}`)
+    const words = (p.row ?? p.sentence).replace(/\s+/g, ' ').replace(POINTER, '')
+    if (repeal && NAMES_PART.some((re) => re.test(words))) out.push(`repealed whole on words that name a part: ${where}`)
     if (repeal && DENIED.test(p.sentence)) out.push(`repealed by words that deny it: ${where}`)
     for (const e of JSON.parse(p.effective) as { on: string | null; when: string; sentence?: string }[]) {
       const said = `${e.sentence ?? ''} ${p.sentence} ${p.row ?? ''}`
@@ -163,7 +173,9 @@ function facts(db: DatabaseSync, entries: Entry[], byId: Map<number, Entry>): st
   const rows = db.prepare('SELECT sentence, row, source_id FROM links WHERE to_id = ? OR (from_id = ? AND source_id != ?)')
   for (const e of entries) {
     // (an RBI notification carries two numbers: "RBI/2026-27/1" and its department's)
-    const held = (JSON.parse(e.refs) as string[]).filter((r) => !/^RBI/i.test(r)).map((r) => canonical(r.split('|')[0]))
+    // (an entry known by name already holds canonical numbers, and a second pass would cut a file number's "2007")
+    const held = (JSON.parse(e.refs) as string[]).filter((r) => !/^RBI/i.test(r))
+      .map((r) => (e.tracked ? canonical(r.split('|')[0]) : r.split('|')[0]))
     // a page whose own name carries both numbers is one circular the regulator numbered twice
     const titled = /^(?:rbi|sebi):/.test(e.key) ? findRefs(e.title).map((r) => canonical(r)) : []
     const apart = held.filter((n, i) => !held.slice(0, i).some((o) => sameNumber(n, o)))

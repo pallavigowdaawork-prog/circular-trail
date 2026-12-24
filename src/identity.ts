@@ -5,7 +5,7 @@ import { findDates } from './dates.ts'
 import { STATUS_CELL } from './lists.ts'
 import { findRefs, nameKey, refKey, titleKey, type Mention, type Target } from './extract.ts'
 import { stripAnchors } from './html.ts'
-import { canonical } from './number.ts'
+import { canonical, sameNumber } from './number.ts'
 
 export interface TrackedRow {
   id: number; key: string; regulator: string; title: string; date: string; refs: string; kind: string | null
@@ -163,6 +163,23 @@ function mergeByDate(names: Names, found: Found[]): void {
   }
 }
 
+/**
+ * A regulator's list can link one circular's number to another's page. Where a page not read here is given two
+ * numbers, the list row's own number stands and its link goes.
+ */
+function unlinkOthers(found: Found[], targets: Target[], tracked: Map<string, number>): void {
+  const rows = new Set(found.filter((m) => m.row).map((m) => m.target))
+  const number = (t: Target) => bare(t.refs).find((n) => !/^rbi\d/.test(n))
+  const said = new Map<string, string>() // link -> the number running text gives it, else the first row
+  for (const t of [...targets.filter((t) => !rows.has(t)), ...targets.filter((t) => rows.has(t))]) {
+    const n = number(t)
+    if (!isLink(t.key) || tracked.has(t.key) || !n) continue
+    const first = said.get(t.key) ?? n
+    said.set(t.key, first)
+    if (n !== first && !sameNumber(n, first)) Object.assign(t, { key: `ref:${n}`, url: undefined })
+  }
+}
+
 /** Creates the rows for circulars we do not hold, and answers which row any target means. */
 export function identify(db: DatabaseSync, rows: TrackedRow[], found: Found[]): (t: Target) => number {
   const names = new Names()
@@ -190,6 +207,7 @@ export function identify(db: DatabaseSync, rows: TrackedRow[], found: Found[]): 
       && (JSON.parse(r.refs) as string[]).some((ref) => numbers.includes(matching(refKey(ref, r.date)))))
     if (holders.length === 1) t.key = holders[0].key
   }
+  unlinkOthers(found, targets, tracked)
   for (const t of targets) if (isLink(t.key)) names.claim(t.key, names.pageOf(t.key) ?? t.key)
   for (const t of targets) {
     for (const ref of t.refs) if (!reused.has(matching(ref))) names.join(t.key, matching(ref))

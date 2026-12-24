@@ -154,3 +154,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font: .85rem/1.5 'Plex San
   .narrow { display: inline; }
   .entry h3 { font-size: 1.25rem; }
 }
+
+.unsure {
+  display: block;
+}
+
+.unsure a {
+  display: block;
+}

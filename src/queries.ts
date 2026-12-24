@@ -32,8 +32,37 @@ function toRow(r: Record<string, unknown>): CircularRow {
   return { ...(r as unknown as CircularRow), url, refs, tracked: !!r.tracked, hasText: !!r.hasText, ocr: !!r.ocr, unreadList: !!r.unreadList }
 }
 
+export interface MassList { title: string; date: string; url: string | null; count: number | null; fema: boolean }
+const MASS_TITLE = /\b(?:withdrawal|repeal|review) of circulars\b/i
+const FEMA = /\bFEMA\b|Foreign Exchange Management|A\.\s?P\.\s?\(DIR/i
+
+/** RBI's withdrawals of hundreds of circulars at once whose annexed list could not be read. */
+export function massLists(db: DatabaseSync): MassList[] {
+  const found = db.prepare(`SELECT title, date, url, text FROM circulars
+    WHERE regulator = 'RBI' AND tracked = 1 AND unread_list = 1`).all() as unknown as
+    { title: string; date: string; url: string; text: string }[]
+  // (without a count or a whole Act in the title it may be a list of two, and nothing says it is a long one)
+  return found.filter((c) => MASS_TITLE.test(c.title)).map((c) => {
+    const count = /\b(\d{3,})\s+circulars\b/.exec(stripAnchors(c.text))?.[1]
+    return { title: c.title, date: c.date, url: c.url, count: count ? Number(count) : null, fema: /Foreign Exchange/i.test(c.title) }
+  }).filter((l) => l.count || l.fema).sort((a, b) => a.date.localeCompare(b.date))
+}
+
+/** A circular older than such a list may be in it. */
+function unsure(db: DatabaseSync, id: number, lists: MassList[]): Status['unsure'] {
+  if (!lists.length) return undefined
+  const c = db.prepare('SELECT regulator, date, title, refs, text FROM circulars WHERE id = ?').get(id) as
+    { regulator: string; date: string | null; title: string; refs: string; text: string | null }
+  const about = lists.filter((l) => c.regulator === 'RBI' && (!c.date || c.date < l.date)
+    && (!l.fema || FEMA.test(`${c.title} ${c.refs} ${c.text ?? ''}`)))
+  if (!about.length) return undefined
+  const named = about.map((l) => `${l.count ? `${l.count.toLocaleString('en-IN')} ` : ''}withdrawn circulars (${formatDate(l.date)})`)
+  return { note: `A list of ${named.join(' and one of ')} could not be read, so this answer is not certain.`,
+    lists: about.map(({ title, url }) => ({ title, url })) }
+}
+
 /** Status "according to the circulars tracked here": only links found in the texts we hold count. Never "in force". */
-export function statusOf(db: DatabaseSync, id: number): Status {
+export function statusOf(db: DatabaseSync, id: number, lists = massLists(db)): Status {
   const incoming = db.prepare(`SELECT type, effective, manner, source_id FROM links
     WHERE to_id = ? AND type != 'refers to'`)
     .all(id) as { type: string; effective: string; manner: string | null; source_id: number }[]
@@ -61,8 +90,9 @@ export function statusOf(db: DatabaseSync, id: number): Status {
     .filter(Boolean)
   // "no repeal found; rescinded in part" would argue with itself
   const parts = state === 'no repeal found' && inPart ? also : [label, ...also]
-  const full = parts.join('; ')
-  return { label: full, state, amended, repealedFrom: dates[0] ?? null }
+  const doubt = state === 'no repeal found' ? unsure(db, id, lists) : undefined
+  const full = parts.join('; ').replace('no repeal found', doubt ? 'no repeal found, not certain' : '$&')
+  return { label: full, state, amended, repealedFrom: dates[0] ?? null, unsure: doubt }
 }
 
 /** What a page may say when no change is recorded: of a text nobody read, only that it was not read. */
@@ -79,9 +109,11 @@ export interface ListQuery {
   q?: string; regulator?: string; status?: string; named?: boolean; limit?: number; offset?: number
 }
 
-export function listCirculars(db: DatabaseSync, query: ListQuery): { total: number; items: CircularRow[] } {
+/** `namedOnly`: matches left out because they are known only by name. */
+export function listCirculars(db: DatabaseSync, query: ListQuery):
+  { total: number; items: CircularRow[]; namedOnly: number } {
   const withNamed = query.named || NAMED_STATUSES.includes(query.status ?? '')
-  const where = [withNamed ? '1=1' : 'tracked = 1']
+  const where: string[] = []
   const args: string[] = []
   if (query.regulator) { where.push('regulator = ?'); args.push(query.regulator.toUpperCase()) }
   // every word, anywhere and in any order; circulars with all of them in the title come first
@@ -96,18 +128,23 @@ export function listCirculars(db: DatabaseSync, query: ListQuery): { total: numb
   if (words.length) where.push(`((${text.join(' AND ')}) OR numbered(refs))`)
   const inTitle = words.map(() => `title LIKE ? ESCAPE '\\'`).join(' AND ')
   const titleFirst = words.length ? `(${inTitle}) DESC, ` : ''
-  args.push(...words.map(like))
-  const found = db.prepare(`SELECT ${COLUMNS} FROM circulars WHERE ${where.join(' AND ')}
-    ORDER BY ${titleFirst}date DESC, id DESC`).all(...args) as Record<string, unknown>[]
-  const rows = found.map((r) => ({ ...toRow(r), status: statusOf(db, r.id as number) }))
+  // the circular whose own number was asked for comes first, and is shown even if known only by name
+  const shown = [...where, ...withNamed ? [] : ['(tracked = 1 OR numbered(refs))']].join(' AND ') || '1=1'
+  const found = db.prepare(`SELECT ${COLUMNS} FROM circulars WHERE ${shown}
+    ORDER BY numbered(refs) DESC, ${titleFirst}date DESC, id DESC`)
+    .all(...args, ...words.map(like)) as Record<string, unknown>[]
+  const namedOnly = withNamed || query.status || !words.length ? 0 : (db.prepare(`SELECT COUNT(*) n FROM circulars
+    WHERE tracked = 0 AND NOT numbered(refs) AND ${where.join(' AND ')}`).get(...args) as { n: number }).n
+  const lists = massLists(db)
+  const rows = found.map((r) => ({ ...toRow(r), status: statusOf(db, r.id as number, lists) }))
     .filter((r) => !query.status
       || (query.status === 'amended' ? r.status.amended > 0 : r.status.state === query.status))
   const offset = Math.max(0, query.offset ?? 0)
   const limit = Math.min(MAX_LIMIT, Math.max(1, query.limit ?? DEFAULT_LIMIT))
-  return { total: rows.length, items: rows.slice(offset, offset + limit) }
+  return { total: rows.length, items: rows.slice(offset, offset + limit), namedOnly }
 }
 
-export interface Lookup { match: CircularRow | null; candidates: CircularRow[] }
+export interface Lookup { match: CircularRow | null; candidates: CircularRow[]; several?: boolean }
 
 /**
  * Find a circular by key (rbi:13783), a reference number, or its full title. Only an exact, unique answer is a
@@ -131,7 +168,7 @@ export function lookupCircular(db: DatabaseSync, input: string): Lookup {
   const newestFirst = (a: CircularRow, b: CircularRow) =>
     Number(b.tracked) - Number(a.tracked) || (b.date ?? '').localeCompare(a.date ?? '')
   const candidates = [...exact, ...loose].sort(newestFirst).slice(0, MAX_CANDIDATES)
-  return { match: null, candidates: candidates.map((c) => ({ ...c, status: statusOf(db, c.id) })) }
+  return { match: null, several: exact.length > 1, candidates: candidates.map((c) => ({ ...c, status: statusOf(db, c.id) })) }
 }
 
 const byId = (db: DatabaseSync, id: number) =>

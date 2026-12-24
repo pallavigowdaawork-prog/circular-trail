@@ -29,3 +29,9 @@ test('a circular never links to itself', () => {
   const found = extractLinks({ key: 'rbi:9999', title: 'T', date: '2026-12-10', kind: null, text }, [])
   assert.deepEqual(found.map(show), ['supersedes 103 -'])
 })
+
+test('a limit is quoted, with a short name spelled out', () => {
+  const text = `Agency banks (ABs) handle government business.\n${SENTENCES[0].text.split(' shall')[0]}, as applicable to ABs, stands repealed.`
+  const [found] = extractLinks({ key: 'rbi:9999', title: 'T', date: '2026-12-10', kind: null, text }, [])
+  assert.equal(found.manner, 'repealed as applicable to agency banks')
+})

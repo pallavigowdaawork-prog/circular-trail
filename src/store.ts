@@ -13,7 +13,10 @@ export interface CircularRow {
   unreadList: boolean; status?: Status
 }
 export type StatusState = 'no repeal found' | 'repealed' | 'possibly affected'
-export interface Status { label: string; state: StatusState; amended: number; repealedFrom: string | null }
+export interface Status {
+  label: string; state: StatusState; amended: number; repealedFrom: string | null
+  unsure?: { note: string; lists: { title: string; url: string | null }[] } // why "no repeal found" is not certain
+}
 export interface LinkRow {
   id: number; type: string; sentence: string; row: string | null; effective: Effective[]; manner: string | null
   from: CircularRow; to: CircularRow; statedIn: CircularRow
@@ -99,6 +102,8 @@ export function rebuildLinks(db: DatabaseSync): { links: number; stubs: number }
   const insertLink = db.prepare(`INSERT INTO links (from_id, to_id, source_id, type, sentence, row, effective, manner)
     VALUES (?,?,?,?,?,?,?,?)`)
   const seen = new Set<string>()
+  // (one circular named two ways becomes one here: the sentence that says which part goes first, to be kept)
+  found.sort((a, b) => Number(!!b.mention.manner) - Number(!!a.mention.manner))
   for (const { source, mention: m } of found) {
     const to = idOf(m.target)
     const from = m.newer ? idOf(m.newer) : Number(source.id)

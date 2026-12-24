@@ -3,7 +3,7 @@
 import { decide, LIST_CUE, ownCommencement, type Decision, type Effective, type LinkType } from './decide.ts'
 import { findDates } from './dates.ts'
 import { listRows, type List, type Self } from './lists.ts'
-import { aliasAfter, findNamed, recognisableTitles, type Named, type Target } from './mentions.ts'
+import { aliasAfter, findNamed, recognisableTitles, titleKey, type Named, type Target } from './mentions.ts'
 import { segment, type Line, type Sentence } from './segment.ts'
 
 export { findRefs, nameKey, refKey, titleKey, type Target } from './mentions.ts'
@@ -27,6 +27,12 @@ const REPLACEMENT_BEFORE = new RegExp(String.raw`\b(?:replaced|substituted|super
   + String.raw`|\bin\s+(?:place|lieu)\s+of\s+$`, 'i')
 const REPLACEMENT_REACH = 30
 const QUOTE_END = 40
+// "the above-mentioned circulars stand withdrawn": the ones named together just before
+const THOSE_CIRCULARS = /\bthe (?:above[- ]?mentioned|aforesaid|aforementioned) circulars\b/i
+const THAT_PROVISION = /\bthe above[- ]?mentioned provisions?\b/i // of the one circular named before
+// "the circulars mentioned in Para 3 of this Circular stand rescinded": the ones named in that paragraph
+const THOSE_IN_PARA = /\bcirculars\b.{0,60}?\b(?:mentioned|listed|referred(?: to)?) (?:in|at) para(?:graph)? (\d) of this\b/i
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX']
 const BARE_DATE = /^name:(?:master )?circular\|/
 const IMPLICIT_ALIAS_NOUNS = ['Directions', 'Guidelines', 'Master Direction', 'Regulations']
 // a list this circular only reports on: "the circulars listed in the Appendix ... were rescinded"
@@ -43,6 +49,14 @@ function reportedRemovals(text: string, named: Named[]): Named[] {
   const stands = STANDS_REMOVED.exec(text)
   const last = stands && named.filter((n) => n.end <= stands.index).sort((a, b) => a.end - b.end).at(-1)
   return [...(by ? named.filter((n) => n.start > by.index) : []), ...(last ? [last] : [])]
+}
+
+/** "as applicable to ABs", with the words this circular says "ABs" stands for. */
+function spelled(manner: string, text: string): string {
+  return manner.replace(/\b([A-Z]{2,5})s$/, (short, letters: string) => {
+    const words = [...letters].map((l) => `${l}[a-z]+`).join(' ')
+    return new RegExp(`(${words})s?\\s*\\(["“]?${short}`, 'i').exec(text)?.[1].toLowerCase().replace(/s?$/, 's') ?? short
+  })
 }
 
 /** What each row of the list says, given how clear the list is and what the sentence does to it. */
@@ -65,6 +79,9 @@ function fromList(list: List, type: LinkType, sentence: string, effective: Effec
 const WHICH_REMOVES = /\bwhich\s+(?:supersedes|rescinds|repeals)\b/i
 const STANDS_REMOVED = /\bstands\s+(?:withdrawn|rescinded|repealed|superseded)\b/i
 const REPEATED_REMOVAL = /\bshall\s+stand\s+(?:repealed|rescinded|withdrawn|superseded)\b/i
+// signs of a list that no sentence introduces in a way read here
+const LISTED_BELOW = /\bsuch circulars are listed\b/i
+const OWN_LIST = /^list of circulars (?:superseded|repealed|withdrawn|rescinded) (?:vide|by) (.+)/i
 const ANNEX_HEADING = /^(?:annex(?:ure)?|appendix)\b/i
 const FOOTNOTE = /^\d{1,3}\s?[A-Z]/
 
@@ -99,6 +116,41 @@ function byDate(mentions: Mention[]): Mention[] {
     const same = date ? numbered.get(date) : undefined
     return same?.size === 1 ? { ...m, target: [...same.values()][0] } : m
   })
+}
+
+/** The line numbers of paragraph `n`, numbered "3." or "III.". */
+function paragraph(lines: Line[], n: number): [number, number] {
+  const start = lines.findIndex((l) => new RegExp(String.raw`^(?:Sub\s?:.*?\s)?\s*(?:${n}|${ROMAN[n]})\.\s`).test(l.plain))
+  if (start < 0) return [0, 0]
+  const next = /^(?:Sub\s?:.*?\s)?\s*[IVX]+\.\s/.test(lines[start].plain) ? /^\s*[IVX]+\.\s/ : new RegExp(`^\\s*${n + 1}\\.\\s`)
+  const end = lines.findIndex((l, i) => i > start && next.test(l.plain))
+  return [start, end < 0 ? start : end]
+}
+
+/** The circulars that "the above-mentioned circulars" or "those in Para 1" stand for, when only one answer fits. */
+function those(lines: Line[], sentences: Sentence[], named: Named[][], at: number): Named[] {
+  const { text } = sentences[at]
+  const para = THOSE_IN_PARA.exec(text)
+  const phrase = para ?? THOSE_CIRCULARS.exec(text) ?? THAT_PROVISION.exec(text)
+  if (!phrase) return []
+  // (a circular's own number, alone at its head, is not one it "names")
+  const own = (found: Named[], i: number) =>
+    found.filter((n) => !n.alias && sentences[i].text.length > n.end - n.start + MIN_EXTRA_CHARS)
+  let back: Named[] = []
+  if (para) {
+    const [from, to] = paragraph(lines, Number(para[1]))
+    back = named.flatMap((found, i) => (sentences[i].line >= from && sentences[i].line < to ? found.filter((n) => !n.alias) : []))
+  } else if (THOSE_CIRCULARS.test(text)) {
+    const groups = named.slice(0, at).map(own).filter((found) => found.length > 1)
+    back = groups.length === 1 ? groups[0] : []
+  } else {
+    const before = new Map(named.slice(0, at).flatMap(own).map((n) => [n.target.key, n]))
+    back = before.size === 1 ? [...before.values()] : []
+  }
+  // (for a provision only "the" stands in: the words that say "a part" must stay readable)
+  const start = phrase.index
+  const end = start + (THAT_PROVISION.test(phrase[0]) ? 'the'.length : phrase[0].length)
+  return back.map((n) => ({ start, end, target: n.target, alias: true }))
 }
 
 /** Short names a circular gives itself or another ("the Directions"), found once for the whole text. */
@@ -155,20 +207,27 @@ export function extractLinks(doc: Doc, known: { key: string; title: string }[], 
   const aliases = findAliases(sentences, found)
   const commencement = ownCommencement(sentences.filter((s) => !s.quoted && !s.history), doc.date)
   const mentions: Mention[] = []
-  const seen = new Set<string>()
+  const seen = new Map<string, number>() // where each stands in `mentions`
+  // of two sentences that do the same, the one that says which part and from when says more
+  const tells = (m: Mention) => (m.manner ? 2 : 0) + (m.effective.length ? 1 : 0)
   const restated: Mention[] = []
   const self: Self = { key: doc.key, title: doc.title, known: titles }
   const emit = (m: Mention) => {
     const id = `${m.type}|${m.target.key}|${m.newer?.key ?? ''}`
-    if (m.target.key === doc.key || seen.has(id)) return
-    seen.add(id)
-    mentions.push(m)
+    if (m.target.key === doc.key) return
+    const at = seen.get(id)
+    if (at === undefined) seen.set(id, mentions.push(m) - 1)
+    else if (tells(m) > tells(mentions[at])) mentions[at] = m
   }
   sentences.forEach((s, i) => {
-    const named = withAliases(s.text, found[i], aliases)
+    const back = those(lines, sentences, found, i)
+    const named = back.length ? [...found[i], ...back].sort((a, b) => a.start - b.start) : withAliases(s.text, found[i], aliases)
     const decisions: Decision[] = s.quoted || s.history ? [] : decide(s.text, named, doc.date, commencement)
     const used = new Set<Named>()
+    // a paragraph whose circulars cannot be read is a list that could not be read
+    if (!back.length && THOSE_IN_PARA.test(s.text) && !s.quoted) lost.push(s.text)
     for (const d of decisions) {
+      if (d.manner) d.manner = spelled(d.manner, doc.text)
       d.targets.forEach((t) => used.add(t))
       if (d.newer) used.add(d.newer)
       for (const t of d.targets) {
@@ -209,6 +268,12 @@ export function extractLinks(doc: Doc, known: { key: string; title: string }[], 
   // what a circular does now outranks what it only reports about the same circular
   const decided = new Set(mentions.filter((m) => m.type !== 'refers to').map((m) => m.target.key))
   restated.filter((m) => !decided.has(m.target.key)).forEach(emit)
+  // a list announced that way, in a circular found to change nothing, is one that could not be read
+  if (!mentions.some((m) => m.type !== 'refers to')) {
+    const announced = sentences.find((s) => LISTED_BELOW.test(s.text)
+      || titleKey(OWN_LIST.exec(s.text)?.[1] ?? '-').startsWith(titleKey(doc.title)))
+    if (announced) lost.push(announced.text)
+  }
   const resolved = byDate(mentions)
   const changed = new Set(resolved.filter((m) => m.type !== 'refers to').map((m) => m.target.key))
   // a bare date does not say which circular: not enough to make one of, only to mention

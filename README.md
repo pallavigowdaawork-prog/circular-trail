@@ -2,7 +2,7 @@
 
 Follows RBI and SEBI circulars and shows how each one changes earlier ones, with the sentence that says so. This is not legal advice: statuses and links are "according to the circulars tracked here", were extracted by rules (nothing was checked by a human), and can be wrong or incomplete. Check the quoted sentence and the official source.
 
-> **Status, 22 Dec 2026.** Checked by an AI agent; no person has checked it. All 106 repeal links read from running text were read, and 30 random repeals from annexed lists in the newest documents were compared with those documents' words; those checks found several kinds of false repeal, which were fixed before the draw was repeated. Other false repeals may remain. "No repeal found" is weaker still: on an earlier, much smaller database 3 of 20 sampled were in fact repealed, wholly or in part, and that check has not been repeated.
+> **Status, 24 Dec 2026.** Checked by AI agents; no person has checked it. A test by a second agent found 10 false "repealed", all from list rows naming only a part of a circular; they and others like them now show as changed in part. All 121 repeal links read from running text were read. 30 random repeals from annexed lists were compared with their documents' words before these last changes, not after. Other false repeals may remain. "No repeal found" is weaker still: on an earlier, much smaller database 3 of 20 sampled were in fact repealed, wholly or in part, and that check has not been repeated.
 
 ## Run it
 
@@ -17,22 +17,22 @@ Needs Node 24 or newer (developed on Node 26) and network access for the first u
 
 An update reads the latest 120 RBI notifications (`--rbi 1600` for more), SEBI's listings and sitemap, and the circulars those link to, and keeps what earlier updates added. `npm run update -- --reparse` re-reads the cached pages in `.cache/` after a rule change. A site that refuses a request is left alone; RBI's PDF host answers with a bot check, so nothing is read from it.
 
-The database built on 22 Dec 2026 has 2,158 circulars read with their text (1,592 RBI, 566 SEBI), 49 whose text could not be read, and 3,721 known only by name. 2,406 entries show as repealed, 898 as possibly affected and 2,624 as "no repeal found", 902 of those known only by name.
+The database built from pages fetched on 22 Dec 2026, read with the rules of 24 Dec, has 2,158 circulars read with their text (1,592 RBI, 566 SEBI), 49 whose text could not be read, and 3,853 known only by name. 2,716 entries show as repealed, 723 as possibly affected, 285 as changed only in part and 2,336 as "no repeal found" (693 of those known only by name). 1,625 of the 2,336 are also marked "not certain".
 
 ## What you get
 
 - A page per circular: what changed it and what it changed, in date order, each with the quoted sentence, the effective date as the text states it and a link to the official page.
-- A status: "no repeal found", "repealed from 1 Apr 2027", "rescinded in part", "possibly affected, read the sentence", "amended 2 times" and the like. Never "in force".
+- A status: "no repeal found", "no repeal found, not certain", "repealed in part", "repealed from 1 Apr 2027", "rescinded in part", "possibly affected, read the sentence", "amended 2 times" and the like. Never "in force".
 - Search with regulator and status filters, an RSS feed of new changes at `/feed.xml`, and the same data through MCP.
 - Unofficial: no emblem or logo, and "official" links point only to rbi.org.in and sebi.gov.in.
 
 ## How it works
 
-It reads the RBI notifications and the SEBI pages and PDFs, one request a second; scanned pages are read by OCR, offline. Rules split the text into sentences, find the circulars named, decide what each sentence does and read annexed lists row by row. What a sentence or row read by OCR says is never more than "possibly affected": OCR text never proves a repeal. The same is true of a list that could be one of several, of a table that also names what superseded each circular, and of a footnote that only reports a removal. "Clause 5 of X" is a change in part. A circular pointing to a list that could not be read says so on its page. A number carried by two circulars read here is treated as neither one's. Faults in a regulator's own page are listed, with the reason, in `audit.ts`.
+It reads the RBI notifications and the SEBI pages and PDFs, one request a second; scanned pages are read by OCR, offline. Rules split the text into sentences, find the circulars named, decide what each sentence does and read annexed lists row by row. What a sentence or row read by OCR says is never more than "possibly affected": OCR text never proves a repeal. The same is true of a list that could be one of several, of a table that also names what superseded each circular, and of a footnote that only reports a removal. "Clause 5 of X", and a list row naming only paragraphs or one kind of bank, is a change in part. RBI's list of 9,445 withdrawn circulars (28 Nov 2025) and some others could not be read: an older RBI circular with no repeal found says so, with the link, on its page, in search and through MCP. A circular pointing to a list that could not be read says so on its page. A number carried by two circulars read here is treated as neither one's. Faults in a regulator's own page are listed, with the reason, in `audit.ts`.
 
 ## The audit
 
-It fails on an empty or much smaller database (a tenth below the last run that passed); a circular read here whose date, title or link is not its own; a quote that is not in its source; a repeal or list link whose words do not name the circular; a whole repeal on words that say "in part"; an effective date the quote does not give; a list with no row read and no mark saying so; two numbers in one entry, or one number in two.
+It fails on an empty or much smaller database (a tenth below the last run that passed); a circular read here whose date, title or link is not its own; a quote that is not in its source; a repeal or list link whose words do not name the circular; a whole repeal on words that say "in part" or name a part; an effective date the quote does not give; a list with no row read and no mark saying so; two numbers in one entry, or one number in two.
 
 It cannot catch a repeal never extracted, wording it does not look for, losses under a tenth, who did the repealing, a reference or unclear link turned into a repeal, the title of a circular known only by name, a missing date, a wrong join that leaves no second number, or a wrong target that the same row also names. In a link to an official page only the id is checked, not the site. Passing does not prove the data right.
 

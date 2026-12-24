@@ -299,3 +299,26 @@ test('a number that two circulars read here both carry needs its date to say whi
   rebuildLinks(db)
   assert.deepEqual(states(), ['Alpha Directions: repealed', 'Beta Directions: no repeal found', 'Repeal: no repeal found'])
 })
+
+test('a number finds its own circular first, named only or not, and says what else is named', () => {
+  const db = openDb(':memory:')
+  saveCircular(db, circular(1, 'Cites DOR.No.7/01.01.001/2020-21', '2026-12-10', 'Banks shall follow CIR/MIRSD/14/2011.'))
+  const add = db.prepare("INSERT INTO circulars (regulator, key, title, refs, tracked) VALUES ('RBI',?,?,?,0)")
+  add.run('ref:mirsd2011/14', 'CIR/MIRSD/14/2011', '["CIR/MIRSD/14/2011"]')
+  add.run('name:other', 'A note about CIR/MIRSD/14/2011', '[]')
+  const found = listCirculars(db, { q: 'CIR/MIRSD/14/2011' })
+  assert.equal(found.items[0].key, 'ref:mirsd2011/14')
+  assert.equal(found.total, 2)
+  assert.equal(found.namedOnly, 1)
+})
+
+test('a number two circulars carry is a choice between them, not a missing page', () => {
+  const db = openDb(':memory:')
+  const number = 'RBI/2026-27/27'
+  saveCircular(db, circular(1, 'Alpha', '2026-12-10', 'Text.', [number]))
+  saveCircular(db, circular(2, 'Beta', '2026-12-10', 'Text.', [number]))
+  const found = lookupCircular(db, number)
+  assert.equal(found.match, null)
+  assert.equal(found.several, true)
+  assert.equal(found.candidates.length, 2)
+})

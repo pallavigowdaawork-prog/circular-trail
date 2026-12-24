@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { CircularRow } from '../src/store.ts'
-import { Failure, Link, PAGE, go, pathOf, show, useApi } from './lib.tsx'
+import { Failure, Link, PAGE, Unsure, go, pathOf, show, useApi } from './lib.tsx'
 
 const STATUSES: [string, string][] = [
   ['', 'Any status'],
@@ -93,7 +93,7 @@ export function Search() {
   useEffect(() => {
     history.replaceState(null, '', `/search?${query}`)
   }, [query])
-  const { data, error, retry } = useApi<{ total: number; items: CircularRow[] }>(
+  const { data, error, retry } = useApi<{ total: number; items: CircularRow[]; namedOnly: number }>(
     `/api/circulars?${query}&limit=${limit}`,
   )
   const change =
@@ -153,6 +153,14 @@ export function Search() {
           {data.total} found{data.items.length < data.total && `, showing ${data.items.length}`}
         </p>
       )}
+      {data && data.total > 0 && data.namedOnly > 0 && (
+        <p className="small">
+          {data.namedOnly} more match but are known only by name.{' '}
+          <button className="plain" onClick={() => change(setNamed)(true)}>
+            Include them
+          </button>
+        </p>
+      )}
       <ol className="files">
         {data?.items.map((c) => (
           <li key={c.id}>
@@ -165,6 +173,7 @@ export function Search() {
               {c.status?.label}
               {!c.tracked && ' · named only'}
             </span>
+            {c.status?.unsure && <Unsure status={c.status} />}
           </li>
         ))}
       </ol>

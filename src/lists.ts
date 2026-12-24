@@ -21,7 +21,7 @@ interface Group { lines: Line[]; earlier: boolean }
 const SERIAL_ALONE = /^\(?(?:\d{1,3}|[ivx]{1,4})[.)]?$/
 // (and "a) Circular No.", "19.1. Circular No.", "A. Clause 5 of .." which say what follows the mark)
 const SERIAL_LEAD = new RegExp(String.raw`^(?:(?:\d{1,3}[.)](?!\d)|\([a-z0-9]{1,4}\)|[ivxIVX]{1,4}[.)]|[ivx]{1,4}(?=\s+[A-Z]))\s*\S`
-  + String.raw`|(?:[a-z][.)]|\d{1,3}(?:\.\d{1,3})+\.?)\s*(?:SEBI\s+)?Circular\s*No|(?:and\s+)?[A-Z]\.\s+Clause\b)`)
+  + String.raw`|(?:[a-z][.)]|\d{1,3}(?:\.\d{1,3})+\.?)\s*(?:(?:SEBI|A\.\s?P\.\s?\(DIR\s+Series\))\s+)?Circular\s*No|(?:and\s+)?[A-Z]\.\s+Clause\b)`)
 const DATE = String.raw`(?:\d{1,2}[-/. ](?:[A-Za-z]{3,9}|\d{1,2})[-/. ,]+\d{2,4}|[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4})`
 // Tables whose first column is not a plain "1.": "7 SEBI/HO/... 27-Dec-19 Subject", "I. Oct 01, 2015 CIR/...".
 const REF_START = String.raw`(?:[A-Z][\w()-]*/|(?:SEBI|RBI)\s+(?:[A-Z]{2,6}\s+)?(?:Circular|Letter|Communication|Notification|Email))`
@@ -41,11 +41,19 @@ const DOT_LEADER = /\.{5,}/ // a line of a contents page, in PDF text
 const ABOUT_CIRCULARS = /circular|direction|instruction|notification|guideline/i
 // "2. List of circulars superseded vide <another instrument>": what follows was removed by that one
 const SUB_HEADING = /^(?:\d+\.\s*)?list of .{0,80}?(?:superseded|repealed|withdrawn|rescinded)\s+(?:vide|by)\s+(.+)$/i
+const OWN_WORDS = /^(?:these|this|the instant)\b/i
 const END_OF_LIST = /^(?:\(?[a-z0-9]{1,4}[.)]\s*)?(?:notwithstanding|this circular shall come into)\b/i
 const NEXT_LIST = /^[A-H]\.\s*List\s+of\s+circulars\b/i
 const SUB_SERIAL = /^(\d{1,3})\.\d/ // a list numbered 19.1, 19.2 ends where paragraph 20 begins
 const CLAUSE = /^\([a-z]{1,4}\)\s.*\b(?:shall|remain|deemed|will)\b/i
 const PART_ROW = /^[\s\-–:,.]*(?:para(?:graph)?|chapter|section|clause)s?\b/i
+// a row that names, in any of its columns, the only paragraph, class or definition that goes (a title such as
+// "Amendments to paragraph 7" names what that circular changed, not what is taken from it)
+const ROW_PART = new RegExp(String.raw`(?<!\b(?:amendments?|changes?|modifications?|revisions?|clarifications?)\s+(?:to|in|of|on)\s+)`
+  + String.raw`\bparas?(?:graphs?)?\b\.?\s*(?:\d|\([a-z0-9]{1,4}\)|[ivx]+\b)|\bexcluding\s+para`
+  + String.raw`|\brepealed\s+(?:only\s+for|for\s+[\w ]{1,30}?\s+only)\b`
+  + String.raw`|\bin\s+(?:the\s+)?(?:annex(?:ure)?|appendix)\s+(?:to|of)\s+(?:the\s+)?(?:master\s+)?circular\b`
+  + String.raw`|\bin\s+(?:first|second|third|fourth|fifth)\s+para(?:graph)?\s+of\b`, 'i')
 // a table with a second column of circulars, the ones that took over: which column a number stands in is lost
 const SUCCESSORS = /\bvide\s+which\s+(?:superseded|repealed|withdrawn|replaced)\b/i
 const ROW_DATE = /\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g // "18/08/2021", a date column of its own
@@ -107,7 +115,8 @@ function groupRows(lines: Line[], heading: number, self: Self): Group[] {
       if ((rows.length && END_OF_LIST.test(t)) || next) return rows
       const other = SUB_HEADING.exec(t)?.[1]
       if (other) {
-        earlier = !titleKey(other).startsWith(titleKey(self.title))
+        // ("repealed by these Directions" is this circular)
+        earlier = !OWN_WORDS.test(other) && !titleKey(other).startsWith(titleKey(self.title))
         serial = 0
         continue
       }
@@ -182,6 +191,7 @@ function toRows(group: Group, self: Self, statuses: boolean): Row[] {
     const rest = readable.plain.slice(named[0].end).replace(/\s+/g, ' ')
     const withoutDates = findDates(rest).reduceRight((s, d) => s.slice(0, d.index) + s.slice(d.end), rest)
     const part = PART_ROW.test(withoutDates.replace(ROW_DATE, '')) || PART_BEFORE.test(readable.plain.slice(0, named[0].start))
+      || ROW_PART.test(text)
     return rowTargets(named, readable.plain).map((target) => ({ ...row, target, part }))
   }
   const date = findDates(text)[0]?.iso
@@ -189,7 +199,7 @@ function toRows(group: Group, self: Self, statuses: boolean): Row[] {
   const early = date && findDates(text)[0].index < DATE_REACH // a row states its date up front, or ends soon after
   if ((!early && !(STARTS_REF.test(text) && /\d/.test(text.slice(0, REF_DIGITS_BY)))) || text.length < MIN_ROW_TEXT || EMAIL.test(text)) return []
   const target = { key: `name:${titleKey(text)}|${date ?? null}`, label: text.slice(0, MAX_LABEL), refs: [] }
-  return [{ ...row, target, part: false }]
+  return [{ ...row, target, part: ROW_PART.test(text) }]
 }
 
 /** A line of a contents page: only a link to an anchor in the same document, or dot leaders. */

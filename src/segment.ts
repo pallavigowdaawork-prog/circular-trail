@@ -8,6 +8,8 @@ export interface Line { index: number; plain: string; anchors: Anchor[]; ocr?: b
 export interface Sentence { text: string; line: number; start: number; quoted: boolean; history: boolean }
 
 const LONG_QUOTE = 250 // a quotation this long is replacement text, not something the circular itself says
+// (a straight quote opens only where a word could begin: else the end of `"Consent"` opens pages of "quotation")
+const OPENING_QUOTE = String.raw`(?:“|(?<![^\s(:\[—–-])"(?=\S))`
 const ABBREVIATION = new RegExp(String.raw`(?:\b(?:nos?|rs|dr|mr|ms|sr|regs?|para|art|sec|vs|ltd|pvt|co|dt|ref|etc|fig`
   + String.raw`|vol|dept|cir|sl|annex|ch|incl|viz|approx)|\b[a-z])\.$`, 'i')
 const ABBREVIATION_LOOKBACK = 8
@@ -72,7 +74,7 @@ function splitLine(line: Line): { text: string; start: number }[] {
 export function segment(text: string, restated: boolean): { lines: Line[]; sentences: Sentence[] } {
   const lines = joinWrapped(text.split('\n')).flatMap((l) => l.split(PAGE_HEADING)).map(parseLine)
   const whole = lines.map((l) => l.plain).join('\n')
-  const longQuote = new RegExp(`[“"][^”"]{${LONG_QUOTE},}[”"]`, 'g')
+  const longQuote = new RegExp(`${OPENING_QUOTE}[^”"]{${LONG_QUOTE},}[”"]`, 'g')
   const quotes = [...whole.matchAll(longQuote)].map((m) => [m.index, m.index + m[0].length])
   const contentsAt = restated ? lines.findIndex((l) => CONTENTS.test(l.plain)) : -1
   const sentences: Sentence[] = []
