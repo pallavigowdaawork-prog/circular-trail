@@ -42,6 +42,12 @@ export async function rbiFeed(): Promise<Map<number, string>> {
 
 export const rbiUrl = (id: number): string => `${RBI_PAGE}${id}&Mode=0`
 
+/** Removes until nothing is left to remove: taking one tag out can join the halves of another. */
+function without(html: string, tag: RegExp): string {
+  const less = html.replace(tag, '')
+  return less === html ? html : without(less, tag)
+}
+
 /** `published` is the feed's date, needed only for a page that carries no text at all, just a PDF. */
 export async function fetchRbi(id: number, maxAgeMs = Infinity, published?: string): Promise<SourceCircular> {
   const accept = (body: Buffer) => (body.includes('tablecontent2') ? null : `${NO_RBI_PAGE} (removed or never used?)`)
@@ -59,8 +65,8 @@ export async function fetchRbi(id: number, maxAgeMs = Infinity, published?: stri
   const refs = issued ? findRefs(text.slice(0, issued.index) || text.slice(0, 600)) : []
   // a title that is a link is followed by notes about other circulars: "[superseded by X]", "(Supersedes Y)"
   const own = /^\s*<a\b[^>]*>([\s\S]*?)<\/a>/.exec(title)?.[1]
-  const name = (own?.replace(/<sup[\s\S]*?<\/sup>/g, '').replace(/<[^>]+>/g, '')
-    ?? title.replace(/<[^>]+>[^<]*<\/[^>]+>/g, '')).replace(/\(Updated as on[^)]*\)|\(\s*\)/g, '')
+  const name = (own === undefined ? without(title, /<[^>]+>[^<]*<\/[^>]+>/g)
+    : without(without(own, /<sup[\s\S]*?<\/sup>/g), /<[^>]+>/g)).replace(/\(Updated as on[^)]*\)|\(\s*\)/g, '')
   const circular = { regulator: 'RBI' as const, url: rbiUrl(id), title: tidy(decodeEntities(name)), date }
   return { ...circular, refs, kind: 'notification', text }
 }
