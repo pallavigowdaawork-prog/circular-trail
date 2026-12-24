@@ -91,7 +91,7 @@ const KNOWN_SOURCE_ERRORS = [
 const WHOLE_ROW = /\sComplete\b/
 // a row or sentence that says which paragraph, definition or class goes, so not the whole circular does
 const NAMES_PART = [/(?<!\bto )\bpara(?:graph)?s? ?(?:\d|\([a-z0-9]{1,4}\)|[IVX]+\b)/i,
-  /\brepealed for\b[^)]{0,30}\bonly\b/i, /\bin annex(?:ure)? to the circular\b/i, /\bprovision of para/i, /\bdefinition of\b.{0,60}\bpara/i,
+  /\brepealed for\b[^)]{0,30}\bonly\b/i, /\bin annex(?:ure)? to the circular\b/i, /\bprovision of para/i, /\bfollowing (?:paragraphs|clauses|provisions) (?:are|stand)\b/i, /\bdefinition of\b.{0,60}\bpara/i,
   /\bonly for\b/i, /\( ?excluding\b/i, /^\W*with respect to\b[^.]*, this\b/i]
 // "nothing in this circular .. shall stand repealed" removes nothing
 const DENIED = /\bnothing\b[^.;]{0,160}\bshall (?:stand|be) (?:repealed|superseded|withdrawn|rescinded)/i

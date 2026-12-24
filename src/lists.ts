@@ -50,7 +50,7 @@ const PART_ROW = /^[\s\-–:,.]*(?:para(?:graph)?|chapter|section|clause)s?\b/i
 // a row that names, in any of its columns, the only paragraph, class or definition that goes (a title such as
 // "Amendments to paragraph 7" names what that circular changed, not what is taken from it)
 const ROW_PART = new RegExp(String.raw`(?<!\b(?:amendments?|changes?|modifications?|revisions?|clarifications?)\s+(?:to|in|of|on)\s+)`
-  + String.raw`\bparas?(?:graphs?)?\b\.?\s*(?:\d|\([a-z0-9]{1,4}\)|[ivx]+\b)|\bexcluding\s+para`
+  + String.raw`\bparas?(?:graphs?)?\b\.?\s*(?:\d|\([a-z0-9]{1,4}\)|[ivx]+\b)|\bexcluding\s+para|\bfollowing\s+(?:paragraphs|clauses|provisions)\s+(?:are|stand)\b`
   + String.raw`|\brepealed\s+(?:only\s+for|for\s+[\w ]{1,30}?\s+only)\b`
   + String.raw`|\bin\s+(?:the\s+)?(?:annex(?:ure)?|appendix)\s+(?:to|of)\s+(?:the\s+)?(?:master\s+)?circular\b`
   + String.raw`|\bin\s+(?:first|second|third|fourth|fifth)\s+para(?:graph)?\s+of\b`, 'i')

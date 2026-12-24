@@ -268,6 +268,12 @@ export function extractLinks(doc: Doc, known: { key: string; title: string }[], 
   // what a circular does now outranks what it only reports about the same circular
   const decided = new Set(mentions.filter((m) => m.type !== 'refers to').map((m) => m.target.key))
   restated.filter((m) => !decided.has(m.target.key)).forEach(emit)
+  // one number in two rows, and in one of them only a part goes: whether the whole does is for the reader to judge
+  for (const m of mentions) {
+    const { row } = m
+    if (row && !m.manner && (m.type === 'repeals' || m.type === 'supersedes') && mentions.some((p) => p.type === 'amends'
+      && p.manner && p.target.key === m.target.key && p.row && !p.row.startsWith(row))) m.type = 'unclear'
+  }
   // a list announced that way, in a circular found to change nothing, is one that could not be read
   if (!mentions.some((m) => m.type !== 'refers to')) {
     const announced = sentences.find((s) => LISTED_BELOW.test(s.text)

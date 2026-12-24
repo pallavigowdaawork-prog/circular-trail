@@ -17,7 +17,7 @@ Needs Node 24 or newer (developed on Node 26) and network access for the first u
 
 An update reads the latest 120 RBI notifications (`--rbi 1600` for more), SEBI's listings and sitemap, and the circulars those link to, and keeps what earlier updates added. `npm run update -- --reparse` re-reads the cached pages in `.cache/` after a rule change. A site that refuses a request is left alone; RBI's PDF host answers with a bot check, so nothing is read from it.
 
-The database built from pages fetched on 22 Dec 2026, read with the rules of 24 Dec, has 2,158 circulars read with their text (1,592 RBI, 566 SEBI), 49 whose text could not be read, and 3,853 known only by name. 2,716 entries show as repealed, 723 as possibly affected, 285 as changed only in part and 2,336 as "no repeal found" (693 of those known only by name). 1,625 of the 2,336 are also marked "not certain".
+The database built from pages fetched on 22 Dec 2026, read with the rules of 24 Dec, has 2,158 circulars read with their text (1,592 RBI, 566 SEBI), 49 whose text could not be read, and 3,853 known only by name. 2,715 entries show as repealed, 724 as possibly affected, 285 as changed only in part and 2,336 as "no repeal found" (693 of those known only by name). 1,625 of the 2,336 are also marked "not certain".
 
 ## What you get
 
@@ -40,7 +40,7 @@ It cannot catch a repeal never extracted, wording it does not look for, losses u
 
 - Coverage is partial: what SEBI's listings and sitemap and the RBI ids asked for reach. SEBI's paging request answered "Unauthorized Request Blocked" and is not used. Most entries known only by name are old circulars that lists and footnotes cite.
 - "No repeal found" means only that none was found. A text may repeal the circular and still be missed: in a list that could not be read, in a jumbled table, in a footnote worded another way, or under a number spelled differently ("DF3" for "DOF3", "MD" for "IMD").
-- One circular can have two entries, where documents spell its department differently, leave the office out of an old number, or cite a master circular by title only. So an old circular can show "rescinded in part" on one entry and "repealed" on another.
+- One circular can have two entries, where documents spell its department differently, leave the office out of an old number, or cite a master circular by title only. So an old circular can show "rescinded in part" on one entry and "repealed" on another. Two circulars that one list gives the same number become one entry, marked "read the sentence" where the list treats them differently.
 - "HO/38/30/12(3)" and "1(23)", and "1-2/2015" and "12/2015", would read as one number (none occurs today).
 - In multi-column tables, entries without a readable number are missing and the rest may be only "possibly affected". In a master circular's list, rows not newly rescinded are "said to be rescinded earlier", not checked against the earlier circular.
 - Pages with no date and PDFs whose text comes out as noise are not read. Short names such as "the aforesaid circular" resolve only when one circular fits.

@@ -136,6 +136,9 @@ export const LISTS: Example[] = [
     text: `The circulars listed in the Annex stand repealed.\nAnnex\nList of circulars\n1. ${L(201, 'DOR.FIN.REC.No.45/03.10.119/2023-24')} Master Direction (Scale Based Regulation) Directions, 2023 (as amended from time to time) Paragraph 45.7.4\n` },
   { name: 'a paragraph in brackets', expect: ['amends 201 -'],
     text: `The circulars listed in the Annex stand repealed.\nAnnex\nList of circulars\n1. ${L(201, 'DOR.FIN.REC.No.45/03.10.119/2023-24')} [paragraph 17, paragraph 3 of Annex III only] 19.10.2023 Master Direction\n` },
+  { name: 'one number in two rows, only paragraphs of it in the second', expect: ['amends 201 -', 'unclear 201 -'],
+    text: `The circulars listed in the Annex stand repealed.\nAnnex\nList of circulars\n1. ${L(201, 'DBOD.No.PSBD.BC.99/16.13.100/2004-05')} June 25, 2005 Rights Issue by Private Sector Banks\n`
+      + `2. ${L(201, 'DBOD.No.PSBD.BC.99/16.13.100/2004-05')} February 28, 2005 Ownership and Governance – The following paragraphs are repealed: 1(iii), (iv), 2\n` },
   { name: 'only a provision of a paragraph', expect: ['amends 201 -'],
     text: `The circulars listed in the Annex stand repealed.\nAnnex\nList of circulars\n1. ${L(201, 'DOR.FIN.REC.No.45/03.10.119/2023-24')} [only first provision of paragraph 8.3.2.b] 17.02.2021 Master Direction\n` },
   { name: 'a paragraph and a table', expect: ['amends 201 -'],
