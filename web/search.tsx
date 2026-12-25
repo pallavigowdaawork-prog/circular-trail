@@ -37,7 +37,11 @@ export function SearchBox({ q }: { q: string }) {
     else go(`/search?q=${encodeURIComponent(text)}`)
   }
   const keys = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') setOpen(false)
+    if (e.key === 'Escape' && shown) {
+      e.preventDefault() // the browser would also empty the box
+      setOpen(false)
+      setAt(-1)
+    }
     const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
     if (!step) return
     e.preventDefault()
