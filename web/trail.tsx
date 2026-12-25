@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Effective } from '../src/extract.ts'
 import { DECIDING, shorten } from '../src/quote.ts'
 import type { CircularRow, LinkRow } from '../src/store.ts'
-import { Failure, Link, PAGE, Unsure, pathOf, show, useApi } from './lib.tsx'
+import { Failure, HOSTED, Link, PAGE, Snapshot, Unsure, pathOf, show, useApi } from './lib.tsx'
 import { Tape, Tie, useMarks, type Mark } from './tape.tsx'
 
 interface Data {
@@ -204,6 +204,11 @@ function Sheet({ c, unheard }: { c: CircularRow; unheard: number }) {
         ))}
       </p>
       {c.status?.unsure && <Unsure status={c.status} />}
+      {HOSTED && (
+        <p className="small snapshot">
+          <Snapshot />
+        </p>
+      )}
       <p className="small">
         Status according to the circulars read here only. {unheard.toLocaleString('en-IN')} others are known only
         by name or have no readable text: what they repeal is not counted.

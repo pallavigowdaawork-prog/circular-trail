@@ -61,6 +61,7 @@ footer { padding-top: 3rem; padding-bottom: 3rem; font-size: .875rem; color: var
   box-shadow: 0 0 0 1px rgba(0, 0, 0, .12), 5px 6px 0 rgba(0, 0, 0, .18); }
 .sheet h1 { font-size: clamp(2rem, 3.4vw, 3rem); line-height: 1.08; margin: 0 0 .75rem; overflow-wrap: anywhere; }
 .sheet .small { color: var(--paper-soft); }
+.sheet .snapshot { margin-block: .6rem; }
 .refs { margin: 0 0 .5rem; color: var(--paper-soft); overflow-wrap: anywhere; }
 .band { position: absolute; left: 0; right: 0; top: 4.4rem; height: 24px; background: var(--tape);
   border-block: 3px solid var(--tape-edge); }

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { CircularRow } from '../src/store.ts'
-import { Failure, Link, PAGE, Unsure, go, pathOf, show, useApi } from './lib.tsx'
+import {
+  Failure, HOSTED, Link, PAGE, REPOSITORY, Unsure, go, href, pathOf, readAddress, show, useApi,
+} from './lib.tsx'
 
 const STATUSES: [string, string][] = [
   ['', 'Any status'],
@@ -35,7 +37,11 @@ export function SearchBox({ q }: { q: string }) {
     else go(`/search?q=${encodeURIComponent(text)}`)
   }
   const keys = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') setOpen(false)
+    if (e.key === 'Escape' && shown) {
+      e.preventDefault() // the browser would also empty the box
+      setOpen(false)
+      setAt(-1)
+    }
     const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
     if (!step) return
     e.preventDefault()
@@ -56,7 +62,7 @@ export function SearchBox({ q }: { q: string }) {
         aria-controls="suggestions"
         aria-autocomplete="list"
         aria-activedescendant={shown && at >= 0 ? `s${at}` : undefined}
-        placeholder="title, reference number or words in the text"
+        placeholder={HOSTED ? 'title or reference number' : 'title, reference number or words in the text'}
         onChange={(e) => {
           setText(e.target.value)
           setAt(-1)
@@ -83,7 +89,7 @@ export function SearchBox({ q }: { q: string }) {
 }
 
 export function Search() {
-  const params = new URLSearchParams(location.search)
+  const params = new URLSearchParams(readAddress().search)
   const [regulator, setRegulator] = useState(params.get('regulator') ?? '')
   const [status, setStatus] = useState(params.get('status') ?? '')
   const [named, setNamed] = useState(params.get('named') === '1')
@@ -91,7 +97,7 @@ export function Search() {
   const q = params.get('q') ?? ''
   const query = new URLSearchParams({ q, regulator, status, named: named ? '1' : '0' }).toString()
   useEffect(() => {
-    history.replaceState(null, '', `/search?${query}`)
+    history.replaceState(null, '', href(`/search?${query}`))
   }, [query])
   const { data, error, retry } = useApi<{ total: number; items: CircularRow[]; namedOnly: number }>(
     `/api/circulars?${query}&limit=${limit}`,
@@ -146,11 +152,24 @@ export function Search() {
             )}
             .
           </p>
+          {HOSTED && (
+            <p>
+              This copy searches titles and reference numbers only. Words inside the texts are searched only in the{' '}
+              <a href={REPOSITORY}>copy you run yourself</a>.
+            </p>
+          )}
         </div>
       )}
       {data && data.total > 0 && (
         <p className="small">
           {data.total} found{data.items.length < data.total && `, showing ${data.items.length}`}
+          {HOSTED && q && (
+            <>
+              {' '}
+              by title and reference number. Words inside the texts are searched only in the{' '}
+              <a href={REPOSITORY}>copy you run yourself</a>.
+            </>
+          )}
         </p>
       )}
       {data && data.total > 0 && data.namedOnly > 0 && (

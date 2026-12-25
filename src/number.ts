@@ -46,3 +46,9 @@ export function sameNumber(a: string, b: string): boolean {
 
 /** A number as someone types it, "CIR-MRD-DP-22-2010" too. */
 export const typed = (s: string): string => canonical(!/[\s/]/.test(s) && s.split('-').length > 2 ? s.replace(/-/g, '/') : s)
+
+/** The number a search asks for, or '': its first word must hold a digit after a "/" or "-". */
+export function numberAsked(q = ''): string {
+  const afterSeparator = q.trim().split(/\s+/)[0].slice(1).replace(/^[^/-]+/, '')
+  return /\d/.test(afterSeparator) ? typed(q.trim()) : ''
+}

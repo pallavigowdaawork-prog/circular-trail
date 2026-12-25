@@ -1,17 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { IMMEDIATE, SEVERAL_DATES } from './decide.ts'
 import { titleKey, type Effective } from './extract.ts'
-import { canonical, typed } from './number.ts'
+import { canonical, numberAsked, typed } from './number.ts'
 import { OCR_MARK, stripAnchors } from './html.ts'
+import { NAMED_STATUSES, wordsOf } from './shared.ts'
 import type { CircularRow, LinkRow, Status } from './store.ts'
 
 const COLUMNS = `id, regulator, key, title, date, url, refs, kind, tracked, text IS NOT NULL AND text != '' AS hasText,
   instr(coalesce(text, ''), char(${OCR_MARK.charCodeAt(0)})) > 0 AS ocr, unread_list AS unreadList`
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const OFFICIAL_SITE = /^https:\/\/(?:[\w-]+\.)*(?:rbi\.org\.in|sebi\.gov\.in)\//
-const NAMED_STATUSES = ['repealed', 'possibly affected', 'amended'] // these include circulars known by name
 const MAX_TEXT = 200_000
-const MAX_WORDS = 12
 const DEFAULT_LIMIT = 50
 const MAX_LIMIT = 200
 const MAX_CANDIDATES = 10
@@ -117,12 +116,11 @@ export function listCirculars(db: DatabaseSync, query: ListQuery):
   const args: string[] = []
   if (query.regulator) { where.push('regulator = ?'); args.push(query.regulator.toUpperCase()) }
   // every word, anywhere and in any order; circulars with all of them in the title come first
-  const words = query.q?.trim().split(/\s+/).slice(0, MAX_WORDS) ?? []
+  const words = wordsOf(query.q)
   const text = words.map(() => `(title LIKE ? ESCAPE '\\' OR refs LIKE ? ESCAPE '\\' OR plain(text) LIKE ? ESCAPE '\\')`)
   args.push(...words.flatMap((word) => Array<string>(3).fill(like(word))))
   // a number finds its circular however it is punctuated: "MRD/DP/22/2010" and "CIR/MRD/DP/22/2010"
-  const afterSeparator = words[0]?.slice(1).replace(/^[^/-]+/, '') ?? ''
-  const number = /\d/.test(afterSeparator) ? typed(query.q!.trim()) : ''
+  const number = numberAsked(query.q)
   db.function('numbered', (refs) => Number(!!number && (JSON.parse(String(refs)) as string[])
     .some((r) => canonical(r.split('|')[0]) === number)))
   if (words.length) where.push(`((${text.join(' AND ')}) OR numbered(refs))`)
@@ -174,8 +172,8 @@ export function lookupCircular(db: DatabaseSync, input: string): Lookup {
 const byId = (db: DatabaseSync, id: number) =>
   db.prepare(`SELECT ${COLUMNS} FROM circulars WHERE id = ?`).get(id) as Record<string, unknown> | undefined
 
-function linkRows(db: DatabaseSync, where: string, ...args: number[]): LinkRow[] {
-  const seen = new Map<number, CircularRow>()
+function linkRows(db: DatabaseSync, where: string, args: number[] = [], seen = new Map<number, CircularRow>()):
+  LinkRow[] {
   const circular = (id: number): CircularRow => {
     if (!seen.has(id)) seen.set(id, toRow(byId(db, id)!))
     return seen.get(id)!
@@ -191,7 +189,10 @@ function linkRows(db: DatabaseSync, where: string, ...args: number[]): LinkRow[]
   }))
 }
 
-export function getTrail(db: DatabaseSync, id: number) {
+/** What every trail needs alike: the export works it out once for all of them. */
+export interface Shared { lists?: MassList[]; unheard?: number; rows?: Map<number, CircularRow> }
+
+export function getTrail(db: DatabaseSync, id: number, shared: Shared = {}) {
   const found = byId(db, id)
   if (!found) return null
   const row = db.prepare('SELECT text FROM circulars WHERE id = ?').get(id) as { text: string | null }
@@ -199,15 +200,15 @@ export function getTrail(db: DatabaseSync, id: number) {
   const order = (a: LinkRow, b: LinkRow) =>
     a.type.localeCompare(b.type) || (b.to.date ?? '').localeCompare(a.to.date ?? '')
   return {
-    circular: { ...toRow(found), status: statusOf(db, id) },
+    circular: { ...toRow(found), status: statusOf(db, id, shared.lists) },
     nothingSaid: saysNothing(!!found.tracked, !!found.hasText, !!found.unreadList),
-    unheard: unheard(db),
+    unheard: shared.unheard ?? unheard(db),
     text: text && text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) : text,
     textTruncated: !!text && text.length > MAX_TEXT,
-    changes: linkRows(db, `from_id = ? AND type != 'refers to'`, id).sort(order),
-    changedBy: linkRows(db, `to_id = ? AND type != 'refers to'`, id).sort(order),
-    refersTo: linkRows(db, `from_id = ? AND type = 'refers to'`, id),
-    referredToBy: linkRows(db, `to_id = ? AND type = 'refers to'`, id),
+    changes: linkRows(db, `from_id = ? AND type != 'refers to'`, [id], shared.rows).sort(order),
+    changedBy: linkRows(db, `to_id = ? AND type != 'refers to'`, [id], shared.rows).sort(order),
+    refersTo: linkRows(db, `from_id = ? AND type = 'refers to'`, [id], shared.rows),
+    referredToBy: linkRows(db, `to_id = ? AND type = 'refers to'`, [id], shared.rows),
   }
 }
 
