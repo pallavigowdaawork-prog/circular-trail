@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Failure, Link, NotFound, useApi } from './lib.tsx'
+import { Failure, HOSTED, Link, NotFound, REPOSITORY, Snapshot, href, readAddress, useApi } from './lib.tsx'
 import { Search, SearchBox } from './search.tsx'
 import { Trail } from './trail.tsx'
 import './style.css'
@@ -16,7 +16,7 @@ function decode(part: string): string | null {
 function Home() {
   const { data, error, retry } = useApi<{ key: string | null }>('/api/featured')
   useEffect(() => {
-    if (data?.key) history.replaceState(null, '', `/c/${encodeURIComponent(data.key)}`)
+    if (data?.key) history.replaceState(null, '', href(`/c/${encodeURIComponent(data.key)}`))
   }, [data])
   if (error) return <Failure error={error} retry={retry} />
   if (data && !data.key)
@@ -51,12 +51,12 @@ function Header({ q }: { q: string }) {
 }
 
 function App() {
-  const [where, setWhere] = useState({ path: location.pathname, search: location.search })
+  const [where, setWhere] = useState(readAddress)
   const [visit, setVisit] = useState(0) // each navigation reads the address afresh, so Back restores filters
   useEffect(() => {
     const onNav = () => {
       setVisit((v) => v + 1)
-      setWhere({ path: location.pathname, search: location.search })
+      setWhere(readAddress())
       window.scrollTo(0, 0)
     }
     window.addEventListener('popstate', onNav)
@@ -88,7 +88,14 @@ function App() {
       </main>
       <footer>
         Unofficial. Not affiliated with the RBI or SEBI. Not legal advice: read the quoted sentence and the official
-        page before relying on anything here. <a href="/feed.xml">RSS of new changes</a>
+        page before relying on anything here.{' '}
+        {HOSTED ? (
+          <>
+            <Snapshot /> <a href={REPOSITORY}>How this copy is made</a>
+          </>
+        ) : (
+          <a href="/feed.xml">RSS of new changes</a>
+        )}
       </footer>
     </>
   )

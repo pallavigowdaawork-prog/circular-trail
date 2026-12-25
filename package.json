@@ -6,6 +6,7 @@
   "scripts": {
     "update": "node src/update.ts",
     "start": "vite build && node src/server.ts",
+    "export": "vite build --mode pages && node src/export.ts",
     "mcp": "node src/mcp.ts",
     "audit": "node src/audit.ts",
     "test": "node --test \"test/*.test.ts\"",

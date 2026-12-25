@@ -2,6 +2,8 @@
 
 Follows RBI and SEBI circulars and shows how each one changes earlier ones, with the sentence that says so. This is not legal advice: statuses and links are "according to the circulars tracked here", were extracted by rules (nothing was checked by a human), and can be wrong or incomplete. Check the quoted sentence and the official source.
 
+**Live copy: <https://pallavigowdaawork-prog.github.io/circular-trail/>.** It is a snapshot: pages fetched 22 Dec 2026, read with the rules of 24 Dec 2026, and not updated since, so a circular repealed later still shows "no repeal found". It searches titles and reference numbers only, and has no full texts and no RSS feed. `npm run export` makes it from the database, as plain files in `site/` for GitHub Pages.
+
 > **Status, 24 Dec 2026.** Checked by AI agents; no person has checked it. A test by a second agent found 10 false "repealed", all from list rows naming only a part of a circular; they and others like them now show as changed in part. All 121 repeal links read from running text were read. 30 random repeals from annexed lists were compared with their documents' words before these last changes, not after. Other false repeals may remain. "No repeal found" is weaker still: on an earlier, much smaller database 3 of 20 sampled were in fact repealed, wholly or in part, and that check has not been repeated.
 
 ## Run it
